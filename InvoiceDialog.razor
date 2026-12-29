@@ -1,0 +1,24 @@
+<MudDialog DefaultFocus="DefaultFocus.LastChild">
+    <DialogContent>
+        <ClayErrorBar/>
+        <p>Снять связь со счётом-фактурой? Отметьте реализации, которые нужно исключить из суммы и строк НДС.
+            Отдельно выбранные основания оставьте без отметки.</p>
+        @foreach(var row in Items)
+        {
+            <ClayCheckbox @key="row.Id" Label="@($"{row.Name} · {row.Amount:N2}")" State="@marked.Contains(row.Id)"
+                StateChanged="@(x=>Select(row.Id,x==true))"/>
+        }
+        <p>Общие и неоднозначные строки останутся в записке для сверки.</p>
+    </DialogContent>
+    <DialogActions>
+        <ClayDialogActions OnConfirm="Accept" ConfirmText="Снять связь" OnCancel="Dialog.Cancel"/>
+    </DialogActions>
+</MudDialog>
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog {get;set;}=null!;
+    /// <summary>Уникальные реализации текущей фактуры с однозначным составом.</summary>
+    [Parameter,EditorRequired] public InvoiceRow[] Items {get;set;}=[];
+    private readonly HashSet<int> marked=[];
+    private void Select(int id,bool value){if(value)marked.Add(id);else marked.Remove(id);}
+    private void Accept()=>Dialog.Close(DialogResult.Ok(marked.ToArray()));
+}

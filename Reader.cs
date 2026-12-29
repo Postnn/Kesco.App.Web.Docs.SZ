@@ -9,6 +9,7 @@ namespace Kesco.App.Web.Docs.SZ;
 /// <summary>Подписи платежа для статического бланка, разрешённые при запросе печати.</summary>
 public sealed record PrintedNames(Choice? Payer,Choice? Recipient,Choice? Account,Choice? Currency,Choice? PayerFor,Choice? RecipientFor);
 
+internal sealed record TaxSettings(SinglePayment? Single);
 internal sealed record Seed(int Type,int Actor,int Payer,int? Recipient,Choice? Account);
 internal sealed class Launch
 {
@@ -152,7 +153,13 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
             if(matches.Count!=1) throw new FormatException("Не удалось однозначно определить поле основания.");
             var (field,choice)=matches.Single();
             var connected=data.Links.Items.Where(x=>x.FieldId==field.FieldId).Select(x=>new BasisChoice(x.BasisId,x.BasisType));
-            data=data with { Links=data.Links.Set(field.FieldId,[..connected.Append(new(basis,choice.Kind)).Distinct()]) };
+            var import=field.Multiple && BasisImport.Monetary(choice.Kind);
+            if(import)
+            {
+                data=await BasisImport.AddAsync(data,definition.Map.Type,field.FieldId,choice,directory,ct);
+                memo=data.Body;
+            }
+            else data=data with { Links=data.Links.Set(field.FieldId,[..connected.Append(new(basis,choice.Kind)).Distinct()]) };
             if(input.Auto && input.Contract is int contract)
             {
                 var key=definition.Bases.Single(x=>x.FieldId is 63 or 175 or 549).FieldId;
@@ -164,7 +171,9 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
                     throw new FormatException("Переданы разные договоры.");
                 var currency=agreement.Currency==0?183:agreement.Currency;
                 if(choice.Currency!=0 && choice.Currency!=currency) throw new FormatException("Валюты договора и основания различаются.");
-                memo=memo with { Payer=agreement.Other,Recipient=agreement.Manager,Amount=choice.Amount,Currency=currency };
+                if(import)SzRules.RequireAgreement((Commercial)(Memo)memo,day,agreement);
+                memo=memo with { Payer=agreement.Other,Recipient=agreement.Manager,
+                    Amount=import?memo.Amount:field.FieldId==key?null:choice.Amount,Currency=currency };
                 var prior=(await directory.Find(new("prior",day,contract,Other:definition.Map.Type,Kind:key),"",0,ct)).SingleOrDefault();
                 var paymentCurrency=memo is CurrencyTransfer?currency:183;
                 if(memo is CurrencyTransfer fx)memo=(T)(Memo)(fx with {PaymentCurrency=paymentCurrency});
@@ -197,6 +206,7 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
                         foreach(var section in definition.Sections)
                         {
                             var copy=sections.Get<Allocation>(section);
+                            if(!copy.Rows.IsEmpty)continue;
                             foreach(var line in history.Content.Sections.Get<Allocation>(section).Rows)copy=copy.Add(line.Data);
                             sections=sections.With(copy);
                         }

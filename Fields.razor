@@ -1,4 +1,6 @@
+@using MudBlazor.Extensions
 @inject Generations Profile
+@inject TaxSettings Taxes
 @typeparam T where T:Memo
 @inject IDialogService Dialogs
 @inject ISnackbar Notices
@@ -27,7 +29,7 @@
                 Value="payment.TaxKind" Pick="@(x=>Set(payment with {TaxKind=x?.Id}))"/>
             @if(S.Source.Id==0 && !Stp)
             {
-                <ClayToolbarButton Options='new(){Text="Единый налоговый платёж"}' OnClick="SingleTax" Disabled="Locked"/>
+                <ClayToolbarButton Options='new(){Text="Единый налоговый платёж"}' OnClick="SingleTax" Disabled="@(Locked || applyingTax)"/>
             }
             else if(S.Source.Id>0 && !S.ViewOnly)
             {
@@ -101,7 +103,8 @@
     {
         @foreach(var rule in Definition.Bases.OrderBy(BasisOrder))
         {
-            var selected=S.Input.Links.Items.Where(x=>x.FieldId==rule.FieldId).ToArray();
+            var selected=S.Input.Links.Items.Where(x=>x.FieldId==rule.FieldId ||
+                rule.Multiple && x.FieldId==null && x.BasisType==2070).ToArray();
             var contract=rule.FieldId is 63 or 175 or 549;
             var passport=rule.FieldId is 676 or 186 or 551;
             var caption=contract?"Договор":passport?"Паспорт сделки":rule.Multiple?"Документ-основание (счет, приложение к договору и т.п.)":"ГТД";
@@ -141,9 +144,18 @@
                         <div class="sz-under d-flex flex-wrap gap-1">
                             @foreach(var item in selected)
                             {
-                                <span>@($"№ {item.BasisId}")</span>
-                                @if(!Locked)
-                                {<ClayButton Icon="@Icons.Material.Filled.Close" Text="@($"Убрать основание № {item.BasisId}")" OnClick="@(()=>Link(rule,null,item.BasisId))"/>}
+                                @if(item.FieldId==null)
+                                {
+                                    <span>Счёт-фактура № @item.BasisId</span>
+                                    @if(!Locked)
+                                    {<ClayButton Icon="@Icons.Material.Filled.Close" Text="@($"Убрать фактуру № {item.BasisId}")" OnClick="@(()=>DetachInvoice(rule,item))"/>}
+                                }
+                                else
+                                {
+                                    <span>@($"№ {item.BasisId}")</span>
+                                    @if(!Locked)
+                                    {<ClayButton Icon="@Icons.Material.Filled.Close" Text="@($"Убрать основание № {item.BasisId}")" OnClick="@(()=>Link(rule,null,item.BasisId))"/>}
+                                }
                             }
                         </div>
                     }
@@ -163,7 +175,7 @@
             @Status(fiscal)
         }
         <div class="sz-row sz-period" data-clay-field="Period" data-row="period">
-            <ClayTextBox Options='Text("Период уплаты налога","Period",fund!=null)' Value='@S.Raw.GetValueOrDefault("Period",fiscal.Period)' ValueChanged="Period"/>
+            <ClayTextBox @key="periodVersion" Options='Text("Период уплаты налога","Period",fund!=null)' Value='@S.Raw.GetValueOrDefault("Period",fiscal.Period)' ValueChanged="Period"/>
             @if(!Locked)
             {
                 <details>
@@ -195,6 +207,16 @@
                     </div>
                 }
             </section>
+            @if(SzRules.Hidden(fund,Profile).ToArray() is {Length:>0} hidden)
+            {
+                <div class="sz-row sz-under" role="alert">
+                    Суммы другого периода не входят в расчёт. @Details(hidden)
+                    @if(!Locked)
+                    {
+                        <MudLink OnClick="@(()=>ResolveHidden(fund,hidden))">Сверить и очистить</MudLink>
+                    }
+                </div>
+            }
             @if(fund.Distributed!=null)
             {
                 <div class="sz-row sz-total"><ClayNumber Options='Num("Сумма к выдаче","Distributed",2,true)' Value="fund.Distributed"/></div>
@@ -221,7 +243,9 @@
     </div>
     @if(fund!=null && !Locked)
     {
-        <div class="sz-row sz-under"><ClayToolbarButton Options='new(){Text="Заполнить из предыдущей записки"}' Disabled="@(m.Payer==null)" OnClick="Previous"/></div>
+        <div class="sz-row sz-under" title="@(m.Payer==null?"Сначала укажите плательщика":null)">
+            <ClayToolbarButton Options='new(){Text="Заполнить из предыдущей записки"}' Disabled="@(m.Payer==null || lookingUp)" OnClick="Previous"/>
+        </div>
     }
     @if(commercial!=null && !english){<Positions T="T" Page="Page" Section="budget"/>}
     @if(problem!=null){<MudText Color="Color.Error" role="alert">@problem</MudText>}
@@ -236,8 +260,7 @@
     private DocumentSession<T> S=>Page.Session;
     private Memo Model=>S.Input.Body;
     private DateOnly Day=>Model.Due??S.Input.Header.Date;
-    private bool Stp=>Model is TaxPayment {TaxKind:100} tax && SinglePayment.From(
-        Config["STP:Year"],Config["STP:RecipientId"],Config["STP:RecipientRSId"],Config["STP:KBK"],Config["STP:Purpose"])?.Matches(tax)==true;
+    private bool Stp=>Model is TaxPayment {TaxKind:100} tax && Taxes.Single?.Matches(tax)==true;
     private bool Locked=>!S.Editable || S.Busy || Events.Lifetime.IsCancellationRequested;
     private string? problem;
     private bool requestAllowed;
@@ -344,7 +367,54 @@
     }
     private Task Conversion(int? mode,decimal? rate)=>Set(Model is Domestic d?d with {Mode=mode,Rate=rate}:
         ((Correspondent)Model) with {Mode=mode,Rate=rate});
-    private readonly Dictionary<int,BasisEffect> effects=[];
+    private async Task DetachInvoice(BasisRule rule,DocumentLink invoice)
+    {
+        if(Locked)return;
+        var owner=S;
+        var revision=owner.Revision;
+        var input=owner.Input;
+        bool Current()=>owner==S && revision==owner.Revision && !Locked;
+        try
+        {
+            if(owner.Raw.Count>0)throw new DocumentRuleException("Завершите ввод перед снятием фактуры.");
+            DocumentContent<T> data;
+            if(invoice.Id==0)
+            {
+                if(!await Confirm("Снять фактуру и исключить только её собственные начисления?") || !Current())return;
+                data=BasisImport.Detach(input,rule.FieldId,invoice.BasisId);
+            }
+            else
+            {
+                Task<InvoiceRow[]> Read()=>BasisImport.RemovableAsync(input,Definition.Map.Type,rule.FieldId,
+                    invoice.BasisId,Directory,Events.Lifetime);
+                var rows=await Read();
+                if(!Current())return;
+                Events.Modal?.Invoke(true);
+                int[] selected;
+                try
+                {
+                    var args=new DialogParameters {[nameof(InvoiceDialog.Items)]=rows};
+                    var dialog=await Dialogs.ShowExAsync<InvoiceDialog>("Снятие счёта-фактуры",args,ClayDocumentQuestions.Options());
+                    using var cancel=Events.Lifetime.Register(()=>dialog.Close(DialogResult.Cancel()));
+                    if(await dialog.Result is not {Canceled:false,Data:int[] ids} || !Current())return;
+                    selected=ids;
+                }
+                finally{Events.Modal?.Invoke(false);}
+                var fresh=await Read();
+                if(!Current())return;
+                if(rows.Length!=fresh.Length || rows.Zip(fresh).Any(x=>x.First.Id!=x.Second.Id || x.First.Name!=x.Second.Name ||
+                    x.First.Amount!=x.Second.Amount || !x.First.Rows.SequenceEqual(x.Second.Rows)))throw new DocumentConflictException();
+                data=BasisImport.RemoveSaved(input,rule.FieldId,invoice.BasisId,fresh,selected);
+            }
+            if(!Current())return;
+            owner.Change(data);
+            equivalent=problem=null;
+            await Events.Changed();
+        }
+        catch(DocumentRuleException ex){if(Current())problem=ex.Message;}
+        catch(Exception){if(Current())problem="Не подтверждён состав фактуры. Сверьте строки и основания.";}
+    }
+
     private async Task Link(BasisRule rule,Choice? choice,int? remove)
     {
         if(Locked)return;
@@ -357,36 +427,51 @@
         if(choice!=null)items.Add(new(choice.Id,choice.Kind));
         try
         {
-            BasisEffect? effect=null;
-            if(remove is int id && effects.TryGetValue(id,out var previous))
-                data=Settlement.Remove(data,rule.FieldId,previous);
-            else if(rule.Multiple && choice?.Kind is 2283 or 2078 or 2145 or 2176)
+            bool Current()=>owner==S && revision==owner.Revision && !Locked;
+            var original=owner.Source.Content.Links.Items;
+            if(remove.HasValue && rule.Multiple)
             {
-                if(!await Confirm("Добавить сумму и строки основания к текущей записке?") || revision!=S.Revision || Locked)return;
-                int? zero=null;
-                if(choice.Kind==2176)
+                foreach(var invoice in data.Links.Items.Where(x=>x.FieldId==null && x.BasisType==2070))
                 {
-                    var rates=await Directory.Find(new("vat",Day,Model.Payer,Other:Model.Recipient),"",null,Events.Lifetime);
-                    zero=rates.Single(x=>x.Fraction==0 && x.Title.Replace(" ","")=="0%").Id;
+                    var included=await Directory.Find(new("invoice",Day,invoice.BasisId),"",null,Events.Lifetime);
+                    if(!Current())return;
+                    if(included.Length==0 || included.Any(x=>x.Id<=0 || x.Id==remove))
+                        throw new DocumentRuleException("Реализация входит в счёт-фактуру. Сначала снимите фактуру.");
                 }
-                var rows=await Directory.Find(new("breakdown",Day,choice.Id,Other:zero,Kind:choice.Kind),"",null,Events.Lifetime);
-                (data,effect)=Settlement.Add(data,rule.FieldId,choice,rows.Select(x=>new Allocation(x.Id,x.Amount??0,x.Fraction)).ToArray());
+            }
+            if(remove is int id && data.Body is Commercial {Effects:{} effects} && effects.TryGetValue(id,out var previous) &&
+                data.Links.Items.Any(x=>x.FieldId==rule.FieldId && x.BasisId==id && x.Id==0))
+            {
+                var vat=previous.Rows.IsEmpty?null:data.Sections.Get<Allocation>("vat");
+                if(previous.Rows.Any(x=>owner.Raw.ContainsKey(vat!.CellKey(x.LocalId,"Amount"))))
+                    throw new DocumentRuleException("Сначала завершите ввод в строке НДС.");
+                data=Settlement.Remove(data,rule.FieldId,previous);
+            }
+            else if(rule.Multiple && choice!=null && BasisImport.Monetary(choice.Kind) &&
+                (!original.Any(x=>x.FieldId==rule.FieldId && x.BasisId==choice.Id) ||
+                 data.Body is Commercial {RemovedEffects:{} removed} && removed.ContainsKey(choice.Id)))
+            {
+                if(data.Links.Items.Any(x=>x.FieldId==null && x.BasisId==choice.Id && x.BasisType==2070))return;
+                if(!await Confirm("Добавить сумму и строки основания к текущей записке?") || !Current())return;
+                data=await BasisImport.AddAsync(data,Definition.Map.Type,rule.FieldId,choice,Directory,Events.Lifetime);
             }
             else
             {
+                if(remove is int saved && data.Links.Items.Any(x=>x.FieldId==rule.FieldId && x.BasisId==saved &&
+                    x.BasisType is 2283 or 2078 or 2145 or 2176) &&
+                    (!await Confirm("Убрать только связь? В сохранённой записке сумма и строки НДС остаются для ручной сверки.") || !Current()))return;
                 if(choice!=null && rule.FieldId is 63 or 175 or 549 && Model is Commercial commercial)
                     SzRules.RequireAgreement(commercial,Day,choice);
                 data=data with {Links=data.Links.Set(rule.FieldId,[..items.Distinct()])};
             }
             if(owner!=S || revision!=S.Revision || Locked)return;
             S.Change(data);
-            if(effect!=null)effects.Add(effect.Id,effect);
-            if(remove.HasValue)effects.Remove(remove.Value);
+            equivalent=null;
             problem=null;
             await Events.Changed();
         }
-        catch(DocumentRuleException ex){problem=ex.Message;}
-        catch(Exception){problem="Проверьте доступность и состав основания. Изменённые строки требуют сверки.";}
+        catch(DocumentRuleException ex){if(owner==S && revision==owner.Revision && !Locked)problem=ex.Message;}
+        catch(Exception){if(owner==S && revision==owner.Revision && !Locked)problem="Проверьте доступность и состав основания. Изменённые строки требуют сверки.";}
     }
 
     private async Task CheckPayment()
@@ -454,6 +539,19 @@
     private Task<bool> Confirm(string text)=>new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal)
         .ConfirmAsync(Page.View.Title,text,Events.Lifetime);
 
+    private long periodVersion;
+    private static string Details(Contribution[] rows)=>string.Join(", ",rows.Select(x=>
+        $"строка {x.Number} ({x.Amount:N2}, рег. № {x.Registration})"));
+    private async Task ResolveHidden(Contributions fund,Contribution[] hidden)
+    {
+        var owner=S;
+        var rev=owner.Revision;
+        if(Locked || !await Confirm("Очистить суммы другого периода? "+Details(hidden)) ||
+            owner!=S || rev!=owner.Revision || Locked)return;
+        foreach(var x in hidden)fund=SzRules.Change(fund,x.Number,null,"");
+        await Set(fund with {Amount=SzRules.Lines(fund,profile:Profile).Sum(x=>x.Amount)});
+    }
+
     private async Task Period(string? text)
     {
         if(Locked || Model is not Fiscal tax)return;
@@ -464,64 +562,83 @@
         Fiscal next=tax with {Period=period};
         if(tax is Contributions old && next is Contributions updated)
         {
-            var changed=SzRules.Lines(old,profile:Profile).Where(x=>!SzRules.Lines(updated,profile:Profile).Any(y=>y.Number==x.Number && y.Part==x.Part)
-                && (x.Amount!=null || x.Registration!="")).ToArray();
-            if(changed.Length>0 && (!await Confirm("Очистить несовместимые взносы "+string.Join(", ",changed.Select(x=>$"{x.Number} ({x.Amount})"))+"?") ||
-                Locked || revision!=S.Revision)) return;
+            var changed=SzRules.Incompatible(old,updated,Profile);
+            var owner=S;
+            if(changed.Length>0 && (!await Confirm("Очистить несовместимые взносы? "+Details(changed)) ||
+                Locked || owner!=S || revision!=S.Revision))
+            {
+                if(owner==S && revision==S.Revision && !Locked)periodVersion++;
+                return;
+            }
             foreach(var x in changed) updated=SzRules.Change(updated,x.Number,null,"");
             next=updated with { Amount=SzRules.Lines(updated,profile:Profile).Sum(x=>x.Amount) };
         }
         S.SetRaw("Period",null);
         await Set(next);
     }
+    private bool lookingUp,applyingTax;
     private async Task Previous()
     {
-        var before=S.Revision;
-        try { await CopyPrevious(); }
-        catch(Exception) when(!Events.Lifetime.IsCancellationRequested)
+        if(lookingUp || Locked || Model is not Contributions {Payer:int payer} current)return;
+        var owner=S;
+        var rev=owner.Revision;
+        lookingUp=true;
+        try { await CopyPrevious(owner,rev,current,payer); }
+        catch(Exception)
         {
-            if(before==S.Revision) problem="Предыдущая записка недоступна. Ввод сохранён.";
+            if(owner==S && rev==S.Revision && !Locked)
+                problem="Изменились предыдущая записка, получатель, счёт или права. Ввод сохранён.";
         }
+        finally {lookingUp=false;}
     }
-    private async Task CopyPrevious()
+    private async Task CopyPrevious(DocumentSession<T> owner,long rev,Contributions current,int payer)
     {
-        if(Locked || Model is not Contributions {Payer:int payer} current)return;
-        var rev=S.Revision;
+        bool Current()=>owner==S && rev==owner.Revision && !Locked;
         var date=current.Due??DateOnly.FromDateTime(DateTime.Today);
         var id=await Directory.Previous(payer,S.Source.Id,date,Events.Lifetime);
-        if(rev!=S.Revision || Locked)return;
+        if(!Current())return;
         if(id==null){problem="Нет доступной предыдущей записки.";return;}
+        if(id==owner.Source.Id)throw new DocumentConflictException();
         var source=await Store.ReadAsync(id.Value,Events.Lifetime);
-        source.Require(2329,id.Value,S.Source.Actor);
-        if(source.Content.Body is not Contributions prev || !source.HasForm || prev.Payer!=payer || prev.Due==null || prev.Due>date || prev.Account==null ||
-            rev!=S.Revision || Locked || !await Confirm("Перенести получателя, счёт, регномера и территориальные коды?"))return;
+        source.Require(2329,id.Value,owner.Source.Actor);
+        if(source.Content.Body is not Contributions prev || !source.HasForm || prev.Payer!=payer ||
+           prev.Due==null || prev.Due>date || prev.Recipient==null || prev.Account==null)throw new DocumentConflictException();
+        if(!await ValidPayee(date,prev.Recipient.Value,prev.Account.Value))throw new DocumentConflictException();
+        if(!Current() || !await Confirm("Перенести получателя, счёт, регномера и территориальные коды?") || !Current())return;
+        if(id!=await Directory.Previous(payer,owner.Source.Id,date,Events.Lifetime))throw new DocumentConflictException();
         var check=await Store.ReadAsync(id.Value,Events.Lifetime);
-        check.Require(2329,id.Value,S.Source.Actor);
-        var account=await Directory.Find(new SzFilter("account",date,prev.Recipient,183,Kind:1){BankArea=1},"",prev.Account,Events.Lifetime);
-        if(!source.SameVersion(check) || account.Length!=1 || rev!=S.Revision || Locked)return;
+        check.Require(2329,id.Value,owner.Source.Actor);
+        if(!source.SameVersion(check) || !await ValidPayee(date,prev.Recipient.Value,prev.Account.Value))throw new DocumentConflictException();
+        if(!Current())return;
         var next=current with { Recipient=prev.Recipient,Account=prev.Account,Okato=prev.Okato,Oktmo=prev.Oktmo };
         foreach(var x in SzRules.Lines(prev,true,profile:Profile))
             next=SzRules.Change(next,x.Number,SzRules.Lines(current,true,profile:Profile).Single(y=>y.Number==x.Number).Amount,x.Registration);
         await Set(next);
     }
+    private async Task<bool> ValidPayee(DateOnly day,int person,int account)=>
+        (await Directory.Find(new("person",day,Government:true),"",person,Events.Lifetime)) is [{Id:var id}] && id==person &&
+        (await Directory.Find(new SzFilter("account",day,person,183,Kind:1){BankArea=1},"",account,Events.Lifetime))
+            is [{Id:var key,Country:188,Currency:183,Manager:var manager}] && key==account && manager==person;
+
     private async Task SingleTax()
     {
-        if(Locked || Stp || Model is not TaxPayment tax || S.Source.Id!=0)return;
-        try { await ApplyTax(tax); }
-        catch(Exception) { if(!Events.Lifetime.IsCancellationRequested)problem="Не удалось проверить получателя и счёт ЕНП."; }
-    }
-    private async Task ApplyTax(TaxPayment tax)
-    {
-        var rev=S.Revision;
-        var cfg=Config.GetSection("STP");
-        if(!int.TryParse(cfg["Year"],out var year) || year<2000 || year>DateTime.Today.Year || !int.TryParse(cfg["RecipientId"],out var person)
-            || !int.TryParse(cfg["RecipientRSId"],out var account) || string.IsNullOrWhiteSpace(cfg["KBK"]) || string.IsNullOrWhiteSpace(cfg["Purpose"]))
+        if(applyingTax || Locked || Stp || Model is not TaxPayment tax || S.Source.Id!=0)return;
+        if(Taxes.Single is not {} cfg || cfg.Year>DateTime.Today.Year)
         {problem="Настройки ЕНП не подтверждены.";return;}
-        if((await Directory.Find(new("person",Day,Government:true),"",person,Events.Lifetime)).Length!=1 ||
-            (await Directory.Find(new SzFilter("account",Day,person,183,Kind:1){BankArea=1},"",account,Events.Lifetime)).Length!=1 ||
-            rev!=S.Revision || Locked || !await Confirm("Заменить реквизиты платежа данными ЕНП?") || rev!=S.Revision)return;
-        if((await Directory.Find(new SzFilter("account",Day,person,183,Kind:1){BankArea=1},"",account,Events.Lifetime)).Length!=1 ||
-            rev!=S.Revision || Locked)return;
-        await Set(tax with { Recipient=person,Account=account,Kbk=cfg["KBK"]!,Purpose=cfg["Purpose"]!,TaxKind=100,Okato="",Oktmo="" });
+        var owner=S;
+        var rev=owner.Revision;
+        var day=Day;
+        bool Current()=>owner==S && rev==owner.Revision && !Locked;
+        applyingTax=true;
+        try
+        {
+            if(!await ValidPayee(day,cfg.RecipientId,cfg.RecipientRSId))throw new DocumentConflictException();
+            if(!Current() || !await Confirm("Заменить реквизиты платежа данными ЕНП?") || !Current())return;
+            if(!await ValidPayee(day,cfg.RecipientId,cfg.RecipientRSId))throw new DocumentConflictException();
+            if(Current())await Set(tax with {Recipient=cfg.RecipientId,Account=cfg.RecipientRSId,Kbk=cfg.Kbk,
+                Purpose=cfg.Purpose,TaxKind=100,Okato="",Oktmo=""});
+        }
+        catch(Exception) { if(Current())problem="Не удалось проверить получателя и счёт ЕНП."; }
+        finally {applyingTax=false;}
     }
 }

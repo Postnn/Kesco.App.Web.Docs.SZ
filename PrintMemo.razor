@@ -19,6 +19,10 @@
         @if(Body is TaxPayment payment){ <p>КБК @payment.Kbk · Вид налога @payment.TaxKind</p> }
         @if(Body is Contributions fund)
         {
+            @foreach(var hidden in SzRules.Hidden(fund,Profile))
+            {
+                <p>Архивная строка @hidden.Number другого периода · @hidden.Registration · @hidden.Amount</p>
+            }
             @if(fund.Distributed!=null){<p>Распределяемая сумма @fund.Distributed</p>}
             @foreach(var row in SzRules.Lines(fund,profile:Profile))
             {

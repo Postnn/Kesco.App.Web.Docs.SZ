@@ -71,6 +71,7 @@ var years=config.GetSection("SZ:Periods");
 int ReadYear(string key)=>int.TryParse(years[key],out var value)?value:0;
 var profile=years.Exists()?new Generations(ReadYear("Date11"),ReadYear("Date12"),ReadYear("Date14"),ReadYear("Date17")):Generations.Legacy;
 di.AddSingleton(profile);
+di.AddSingleton(new TaxSettings(single));
 di.AddScoped(s=>SzDefinitions.Register(single,profile,s.GetRequiredService<ISzDirectory>()));
 Register<Domestic>(2294);
 Register<Correspondent>(2327);
