@@ -107,13 +107,22 @@
                     payments.AddRange(await Directory.Find(Filter("linked") with {Kind=type},"",null,life.Token));
             var positions=S.Input.Body is Domestic?await Directory.Find(Filter("materials"),"",null,life.Token):[];
             if(current!=generation || id!=S.Source.Id || S.Revoked)return false;
-            route=menu;
-            documents=children;
+            documents=[..children.Where(x=>x.Id>0)];
             materials=positions;
+            if(payments.Any(x=>x.Id<=0 || x.MissingBody))
+            {
+                problem="Не все связанные документы доступны. Проверьте состав перед сверкой и созданием платежа.";
+                return false;
+            }
+            route=menu;
             if(payments.Any(x=>x.Manager==2) && S.Source.Content.Body is {Amount:decimal amount,Recipient:int party})
             {
                 decimal difference;
-                try {difference=Settlement.Balance(amount,party,payments);}
+                try
+                {
+                    var currency=S.Source.Content.Body is CurrencyTransfer fx?fx.Currency??0:(int?)null;
+                    difference=Settlement.Balance(amount,party,payments,currency);
+                }
                 catch(DocumentRuleException){balance="Недостаточно данных для сверки остатка.";return true;}
                 if(difference!=0)balance=$"{(difference>0?"Остаток":"Переплата")} · {Math.Abs(difference):N2}";
             }
@@ -179,7 +188,8 @@
             var check=(await Directory.Find(Filter("route"),"",null,life.Token)).SingleOrDefault();
             if(!source.SameVersion(current) || check==null || check.Id!=menu.Id || check.Kind!=Kind || check.Manager!=menu.Manager || check.Title!=menu.Title)
                 throw new DocumentConflictException();
-            if(check.Manager is 11 or 21 && (await Directory.Find(Filter("linked"),"",null,life.Token)).Length!=0)
+            var related=await Directory.Find(Filter("linked"),"",null,life.Token);
+            if(related.Any(x=>x.Id<=0 || x.MissingBody) || check.Manager is 11 or 21 && related.Length!=0)
                 throw new DocumentConflictException();
             if(existing.HasValue && (check.Manager is not (12 or 22) ||
                 (await Directory.Find(Filter("candidates"),"",existing,life.Token)).Length!=1))throw new DocumentConflictException();

@@ -91,12 +91,34 @@ app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();
 if (drafts.Enabled) DraftKeyEndpoint.Map(app);
-app.UseDocumentPrint<PrintMemo>(["/sz1.aspx","/sz2.aspx","/sz3.aspx","/sz4.aspx","/sz5.aspx"], async (http,entry,kind) =>
+
+// Входы V3 ведут только на статический бланк. Канонический путь сохраняет PathBase для общей статики.
+foreach(var form in new[]{"sz1","sz2","sz3"})
+    app.MapMethods($"/V/{form}p1.aspx",["GET","HEAD"],(HttpContext http)=>
+    {
+        var request=http.Request;
+        http.Response.Headers.CacheControl="private, no-store";
+        if(request.Query.TryGetValue("prn",out var flag) && !string.Equals(flag,"yes",StringComparison.OrdinalIgnoreCase))
+            return Results.BadRequest("Неверный режим печати.");
+        var query=QueryString.Create("prn","yes");
+        foreach(var key in new[]{"Id","tz"})
+            if(request.Query.TryGetValue(key,out var value))
+            {
+                if(value.Count!=1)return Results.BadRequest("Повтор параметра печати.");
+                query=query.Add(key,value.ToString());
+            }
+        return Results.LocalRedirect($"{request.PathBase}/{form}p1.aspx{query}");
+    });
+app.UseDocumentPrint<PrintMemo>(["/sz1.aspx","/sz2.aspx","/sz3.aspx","/sz4.aspx","/sz5.aspx",
+    "/sz1p1.aspx","/sz2p1.aspx","/sz3p1.aspx"], async (http,entry,kind) =>
 {
     var provider=http.RequestServices;
-    Task<object> Read<T>() where T:Memo => provider.GetRequiredService<Reader<T>>().Print(entry,http.RequestAborted);
+    Task<object> Read<T>(bool approval=false) where T:Memo => provider.GetRequiredService<Reader<T>>().Print(entry,http.RequestAborted,approval);
     return await (http.Request.Path.Value?.ToLowerInvariant() switch
     {
+        "/sz1p1.aspx"=>Read<Domestic>(true),
+        "/sz2p1.aspx"=>Read<Correspondent>(true),
+        "/sz3p1.aspx"=>Read<CurrencyTransfer>(true),
         "/sz1.aspx"=>Read<Domestic>(),
         "/sz2.aspx"=>Read<Correspondent>(),
         "/sz3.aspx"=>Read<CurrencyTransfer>(),

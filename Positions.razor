@@ -66,14 +66,16 @@
                     }
                 </Columns>
                 <RowActions Context="row">
-                    @if(!Vat && BudgetUrl!=null)
-                    {
-                        <ClayButton Text="Открыть статью бюджета" Icon="@Icons.Material.Outlined.OpenInNew" OnClick="@(()=>OpenBudget(row))"/>
-                    }
-                    <ClayToolbarButton Options='new(){Text="В начало"}' Disabled="@(Locked || Rows.Rows[0].LocalId==row.LocalId)"
-                        OnClick="@(()=>Move(row))"/>
-                    <ClayToolbarButton Options='new(){Text="Изменить"}' Disabled="Locked" OnClick="@(()=>Edit(row))"/>
-                    <ClayToolbarButton Options='new(){Text="Удалить"}' Disabled="Locked" OnClick="@(()=>Remove(row))"/>
+                    <span data-sz-position-actions>
+                        @if(!Vat && BudgetUrl!=null)
+                        {
+                            <ClayButton Text="Открыть статью бюджета" Icon="@Icons.Material.Outlined.OpenInNew" OnClick="@(()=>OpenBudget(row))"/>
+                        }
+                        <ClayToolbarButton Options='new(){Text="В начало"}' Disabled="@(Locked || Rows.Rows[0].LocalId==row.LocalId)"
+                            OnClick="@(()=>Move(row))"/>
+                        <ClayToolbarButton Options='new(){Text="Изменить"}' Disabled="Locked" OnClick="@(()=>Edit(row))"/>
+                        <ClayToolbarButton Options='new(){Text="Удалить"}' Disabled="Locked" OnClick="@(()=>Remove(row))"/>
+                    </span>
                 </RowActions>
                 <Summary>
                     <strong>Итого @Rows.Rows.Sum(x=>x.Data.Amount).ToString("N2")</strong>
@@ -246,7 +248,7 @@
         var date=body.Due??DateOnly.FromDateTime(DateTime.Today);
         try { if(Vat)date=await VatDay(); }
         catch(Exception){message="Не удалось проверить даты оснований.";return;}
-        if(S!=owner || revision!=S.Revision || Locked)return;
+        if(await Events.InputRevisionAsync() is not long through || S!=owner || revision!=S.Revision || Locked)return;
         var filter=Vat?new SzFilter("vat",date,body.Payer,Other:body.Recipient):new SzFilter("budget",date,contract!.BasisId);
         Events.Modal?.Invoke(true);
         try
@@ -269,7 +271,7 @@
                 Locked || S!=owner || S.Revision!=revision){message="Состав изменился. Откройте строку повторно.";return;}
             var changed=row==null?Rows.Add(line):Rows.Update(row.LocalId,line);
             if(row!=null)S.SetRaw(Rows.CellKey(row.LocalId,"Amount"),null);
-            await Apply(changed);
+            await Apply(changed,through,row);
         }
         catch(Exception ex) when(!Events.Lifetime.IsCancellationRequested){ Events.Error("Не удалось принять строку.",ex); }
         finally { Events.Modal?.Invoke(false); }
@@ -286,16 +288,19 @@
     {
         var owner=S;
         var before=owner.Revision;
-        if(Locked || !Rows.Rows.Contains(row))return;
+        if(Locked || !Rows.Rows.Contains(row) || await Events.InputRevisionAsync() is not long through ||
+            owner!=S || S.Revision!=before || Locked)return;
         var yes=await new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal)
             .ConfirmAsync(Title,$"Удалить строку на сумму {row.Data.Amount:N2}?",Events.Lifetime);
         if(await MemoAccess.CurrentAsync(Page,Events) && yes && !Locked && S==owner && S.Revision==before && Rows.Rows.Contains(row))
-            await Apply(Rows.Remove(row.LocalId));
+            await Apply(Rows.Remove(row.LocalId),through,row);
     }
 
-    private Task Apply(DocumentSection<Allocation> next)
+    private Task Apply(DocumentSection<Allocation> next,long? through=null,DocumentRow<Allocation>? replaced=null)
     {
         message=null;
+        var accepted=new List<string>();
+        if(replaced!=null)accepted.Add(Rows.CellKey(replaced.LocalId,"Amount"));
         Memo body=S.Input.Body;
         if(Vat)
         {
@@ -306,7 +311,8 @@
         var sets=S.Input.Sections.With(next);
         if(body.Amount!=S.Input.Body.Amount || !Vat && next.Rows.Length==1)
             sets=Settlement.WithTotal(sets,body.Amount);
+        if(body.Amount!=S.Input.Body.Amount)accepted.Add("Amount");
         S.Change(S.Input with { Body=(T)body,Sections=sets });
-        return Events.Changed();
+        return Events.ReconcileAsync(through,[..accepted]);
     }
 }

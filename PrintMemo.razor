@@ -2,64 +2,80 @@
 @inject IConfiguration Configuration
 <ClayDocumentPrint View="View" ClientZone="Zone" Messages="Messages">
     <ChildContent>
-        <p>Дата оплаты · @Body.Due?.ToString("dd.MM.yyyy")</p>
-        <p>Плательщик · @Name(Names.Payer)</p>
-        <p>Получатель · @Name(Names.Recipient)</p>
-        @if(Names.Recipient is { } person && (!string.IsNullOrEmpty(person.Inn) || !string.IsNullOrEmpty(person.Kpp)))
+        @if(Approval)
         {
-            <p>ИНН @person.Inn @if(!string.IsNullOrEmpty(person.Kpp)){<span> · КПП @person.Kpp</span>}</p>
-        }
-        <p>Счёт · @Name(Names.Account)</p>
-        @if(Names.Account is {} bank)
-        {
-            <p>@bank.Number @bank.Name @bank.Branch @bank.Bic @bank.Clearing @bank.Swift</p>
-        }
-        @if(Body is Correspondent || Body is CurrencyTransfer {CorrespondentAccount:not null})
-        {
-            <p>Счёт банка получателя · @Name(Names.Intermediary)</p>
-            @if(Names.Intermediary is {} second){<p>@second.Number @second.Name @second.Branch @second.Bic @second.Clearing @second.Swift</p>}
-        }
-        <p>Сумма @Body.Amount?.ToString("N2") @Name(Names.Currency)</p>
-        @if(Body is Commercial c)
-        {
-            @if(c.PayerFor!=null && c.PayerFor!=c.Payer){<p>Платит за · @Name(Names.PayerFor)</p>}
-            @if(c.RecipientFor!=null && c.RecipientFor!=c.Recipient){<p>Получает за · @Name(Names.RecipientFor)</p>}
-            @foreach(var link in Links.Items.Where(x=>x.FieldId!=null))
-            {
-                var label=link.FieldId switch {63 or 175 or 549=>"Договор",676 or 186 or 551=>"Паспорт сделки",185=>"ГТД",_=>"Основание"};
-                <p>@label · @Names.Bases.GetValueOrDefault(link.BasisId,"Сведения недоступны")</p>
-            }
+            <h2>Для подписи утверждающего</h2>
+            <p>Срок оплаты · @Body.Due?.ToString("dd.MM.yyyy")</p>
+            <p>Сумма платежа · @Body.Amount?.ToString("N2") @Name(Names.Currency)</p>
             <p>Валюта платежа · @Name(Names.Payment)</p>
-            @if(c is CurrencyTransfer fx){<p>Плательщик комиссии · @fx.Commission</p>}
-            else if(c.Currency!=183)
+            <p>Плательщик · @Name(Names.Payer)</p>
+            <p>Получатель · @Name(Names.Recipient)</p>
+            @foreach(var link in Links.Items.Where(x=>x.FieldId is 63 or 175 or 549 or 74 or 550 or 176))
             {
-                var mode=c is Domestic d?d.Mode:((Correspondent)c).Mode;
-                var rate=c is Domestic local?local.Rate:((Correspondent)c).Rate;
-                <p>@(mode==2?"Фиксированный курс":mode==1?"Курс накануне платежа":"Курс на день платежа")
-                    @if(rate!=null){<span> · @rate @(mode==2?"₽":"%")</span>}</p>
+                <p>@(link.FieldId is 63 or 175 or 549?"Договор":"Документ-основание") · @Names.Bases.GetValueOrDefault(link.BasisId,"Сведения недоступны")</p>
             }
         }
-        @if(Body is Fiscal tax)
+        else
         {
-            <p>Статус @Option(tax is Contributions?"fund-status":"tax-status",tax.Status) · Период @tax.Period</p>
-            @if(tax.Okato!=""){<p>ОКАТО @tax.Okato</p>}
-            @if(tax.Oktmo!=""){<p>ОКТМО @tax.Oktmo</p>}
-        }
-        @if(Body is TaxPayment payment){ <p>КБК @payment.Kbk · Вид налога @Option("tax-kind",payment.TaxKind)</p> }
-        @if(Body is Contributions fund)
-        {
-            @foreach(var hidden in SzRules.Hidden(fund,Profile))
+            <p>Дата оплаты · @Body.Due?.ToString("dd.MM.yyyy")</p>
+            <p>Плательщик · @Name(Names.Payer)</p>
+            <p>Получатель · @Name(Names.Recipient)</p>
+            @if(Names.Recipient is { } person && (!string.IsNullOrEmpty(person.Inn) || !string.IsNullOrEmpty(person.Kpp)))
             {
-                <p>Архивная строка @hidden.Number другого периода · @hidden.Registration · @hidden.Amount</p>
+                <p>ИНН @person.Inn @if(!string.IsNullOrEmpty(person.Kpp)){<span> · КПП @person.Kpp</span>}</p>
             }
-            @if(fund.Distributed!=null){<p>Распределяемая сумма @fund.Distributed</p>}
-            @foreach(var row in SzRules.Lines(fund,profile:Profile))
+            <p>Счёт · @Name(Names.Account)</p>
+            @if(Names.Account is {} bank)
             {
-                <p>@row.Caption · @row.Registration · @row.Amount
-                @if(row.Amount!=null && row.Part>=0){<span> @Configuration[$"SZ:KBK{row.Part+1}"]</span>}</p>
+                <p>@bank.Number @bank.Name @bank.Branch @bank.Bic @bank.Clearing @bank.Swift</p>
             }
+            @if(Body is Correspondent || Body is CurrencyTransfer {CorrespondentAccount:not null})
+            {
+                <p>Счёт банка получателя · @Name(Names.Intermediary)</p>
+                @if(Names.Intermediary is {} second){<p>@second.Number @second.Name @second.Branch @second.Bic @second.Clearing @second.Swift</p>}
+            }
+            <p>Сумма @Body.Amount?.ToString("N2") @Name(Names.Currency)</p>
+            @if(Body is Commercial c)
+            {
+                @if(c.PayerFor!=null && c.PayerFor!=c.Payer){<p>Платит за · @Name(Names.PayerFor)</p>}
+                @if(c.RecipientFor!=null && c.RecipientFor!=c.Recipient){<p>Получает за · @Name(Names.RecipientFor)</p>}
+                @foreach(var link in Links.Items.Where(x=>x.FieldId!=null))
+                {
+                    var label=link.FieldId switch {63 or 175 or 549=>"Договор",676 or 186 or 551=>"Паспорт сделки",185=>"ГТД",_=>"Основание"};
+                    <p>@label · @Names.Bases.GetValueOrDefault(link.BasisId,"Сведения недоступны")</p>
+                }
+                <p>Валюта платежа · @Name(Names.Payment)</p>
+                @if(c is CurrencyTransfer fx){<p>Плательщик комиссии · @fx.Commission</p>}
+                else if(c.Currency!=183)
+                {
+                    var mode=c is Domestic d?d.Mode:((Correspondent)c).Mode;
+                    var rate=c is Domestic local?local.Rate:((Correspondent)c).Rate;
+                    <p>@(mode==2?"Фиксированный курс":mode==1?"Курс накануне платежа":"Курс на день платежа")
+                        @if(rate!=null){<span> · @rate @(mode==2?"₽":"%")</span>}</p>
+                }
+            }
+            @if(Body is Fiscal tax)
+            {
+                <p>Статус @Option(tax is Contributions?"fund-status":"tax-status",tax.Status) · Период @tax.Period</p>
+                @if(tax.Okato!=""){<p>ОКАТО @tax.Okato</p>}
+                @if(tax.Oktmo!=""){<p>ОКТМО @tax.Oktmo</p>}
+            }
+            @if(Body is TaxPayment payment){ <p>КБК @payment.Kbk · Вид налога @Option("tax-kind",payment.TaxKind)</p> }
+            @if(Body is Contributions fund)
+            {
+                @foreach(var hidden in SzRules.Hidden(fund,Profile))
+                {
+                    <p>Архивная строка @hidden.Number другого периода · @hidden.Registration · @hidden.Amount</p>
+                }
+                @if(fund.Distributed!=null){<p>Распределяемая сумма @fund.Distributed</p>}
+                @foreach(var row in SzRules.Lines(fund,profile:Profile))
+                {
+                    <p>@row.Caption · @row.Registration · @row.Amount
+                    @if(row.Amount!=null && row.Part>=0){<span> @Configuration[$"SZ:KBK{row.Part+1}"]</span>}</p>
+                }
+            }
+            <p class="preserve">@Body.Purpose</p>
         }
-        <p class="preserve">@Body.Purpose</p>
     </ChildContent>
     <Sections>
         @foreach(var set in Sections.Items)
@@ -70,13 +86,28 @@
             @foreach(var row in rows)
             {
                 <p>@Names.Lines.GetValueOrDefault((set.Key,row.Data.Item),$"№ {row.Data.Item}") · @row.Data.Amount.ToString("N2")
-                    @if(set.Key=="vat"){<span> · @(row.Data.Tax?.ToString("N2")??"Без НДС")</span>}</p>
+                    @if(set.Key=="vat")
+                    {
+                        <span> · @(row.Data.Tax?.ToString("N2")??"Без НДС")</span>
+                        @if(Approval && Body.Currency!=183)
+                        {
+                            @if(Names.Rubles.TryGetValue(row.LocalId,out var rubles))
+                            {
+                                <span> · @rubles.Gross.ToString("N2") ₽</span>
+                                @if(rubles.Tax is decimal vat){<span> · НДС @vat.ToString("N2") ₽</span>}
+                            }
+                            else {<span>Рублёвый эквивалент не подтверждён.</span>}
+                        }
+                    }
+                </p>
             }
             <p><strong>Итого @rows.Sum(x=>x.Data.Amount).ToString("N2")</strong></p>
         }
     </Sections>
 </ClayDocumentPrint>
 @code {
+    /// <summary>Сокращённый коммерческий бланк с согласованием и позициями.</summary>
+    [Parameter] public bool Approval {get;set;}
     /// <summary>Доступные подписи реквизитов.</summary>
     [Parameter] public PrintedNames Names {get;set;}=null!;
     private static string? Option(string name,int? id)=>SzRules.Options(name).SingleOrDefault(x=>x.Id==id)?.Title??id?.ToString();

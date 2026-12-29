@@ -121,6 +121,7 @@
     gap: var(--clay-field-label-gap);
     align-items: center;
 }
+.sz-editor ::deep [data-sz-position-actions] { display: contents; }
 .sz-editor ::deep .sz-caption { color: var(--mud-palette-text-secondary); }
 .sz-editor ::deep .sz-position-tools .sz-vat { flex: 0 1 10rem; }
 .sz-editor ::deep .sz-position-tools .sz-budget { flex: 1 1 15rem; }

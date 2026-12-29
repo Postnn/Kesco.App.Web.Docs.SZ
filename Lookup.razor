@@ -13,7 +13,8 @@
     <ClaySelect TItem="Choice" TValue="int?" @key="current" @ref="control" Options="options" Value="candidate"
         ValueSelector="@(x=>(int?)x.Id)" TextSelector="Display" DataSource="current"
         AdvancedSearch="@(options.AlwaysShowAdvancedSearch?Advanced:null)" ViewItem="@(card?View:null)"
-        Cleared="@(()=>Accept(current,null))" ValueChanged="@(x=>InputValue(current,x))">
+        Cleared="@(()=>Accept(current,null))" ValueChanged="@(x=>InputValue(current,x))"
+        SelectedItemChanged="@(x=>DisplayResolved(current,x))">
         <ItemTemplate Context="item">
             <span title="@item.Title">@RowText(item)</span>
         </ItemTemplate>
@@ -201,6 +202,14 @@
     }
 
     // Разрешение названия по ID тоже вызывает SelectedItemChanged. Оно не является выбором пользователя.
+    private async Task DisplayResolved(Source origin,Choice? item)
+    {
+        if(item==null || source!=origin || life.IsCancellationRequested || !typed || applying || Locked ||
+           item.Id!=Value || candidate!=Value || control==null || Document is not IMemoInput owner)return;
+        // Название по ID может прийти уже после первой отрисовки восстановленного поиска.
+        if(owner.PendingText(Path) is {} raw)await control.RestoreDraftTextAsync(raw);
+    }
+
     private Task InputValue(Source origin,int? id)
     {
         if(source!=origin || Locked || applying)return Task.CompletedTask;
@@ -211,6 +220,15 @@
     private async Task Accept(Source origin,int? selected)
     {
         if(Locked || source!=origin || applying)return;
+        // ClaySelect при уходе с поля может снова подтвердить исходный ключ.
+        // Без поискового ввода это не команда и не повод очищать область черновика.
+        if(selected.HasValue && selected==Value && !typed && resolving==0 &&
+           Document is IMemoInput memo && memo.PendingText(Path)==null)
+        {
+            problem=null;
+            applied=selected;
+            return;
+        }
         resolving++;
         try
         {
@@ -232,6 +250,12 @@
         var start=Revision;
         try
         {
+            long? through=null;
+            if(typed && Document!=null && Events!=null)
+            {
+                through=await Events.InputRevisionAsync();
+                if(through==null || life.IsCancellationRequested || id!=ticket || start!=Revision || Locked)return;
+            }
             var choice=selected==null?null:verified?.Id==selected?verified:await origin.GetByIdAsync(selected,life.Token);
             if(life.IsCancellationRequested || id!=ticket || start!=Revision || Locked) return;
             if(selected!=null && choice==null){problem="Выбор устарел. Повторите поиск.";return;}
@@ -244,12 +268,21 @@
                 if(Value!=choice?.Id)await Pick.InvokeAsync(choice);
                 if(life.IsCancellationRequested || id!=ticket)return;
                 applied=choice?.Id;
-                candidate=Value;
+                if(through.HasValue && Events!=null)await Events.ReconcileAsync(through,Path);
             }
             finally{applying=false;}
         }
         catch(OperationCanceledException) when(life.IsCancellationRequested) {}
         catch(Exception) { if(id==ticket && start==Revision) problem="Не удалось проверить выбор."; }
+        finally
+        {
+            // До подтверждения родителем название из списка не является значением поля.
+            if(id==ticket && source==origin && !life.IsCancellationRequested)
+            {
+                candidate=Value;
+                if(typed)replay=(Document as IMemoInput)?.PendingText(Path);
+            }
+        }
     }
 
     private sealed class Source(ISzDirectory directory,SzFilter filter):IClaySelectDataSource<Choice,int?>

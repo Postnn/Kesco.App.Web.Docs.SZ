@@ -13,10 +13,27 @@ public sealed record PrintedNames(Choice? Payer,Choice? Recipient,Choice? Accoun
     public Choice? Payment {get;init;}
     /// <summary>Второе звено с собственным хранителем и номером.</summary>
     public Choice? Intermediary {get;init;}
+    /// <summary>Рублёвый эквивалент и включённый НДС каждой проверенной позиции бланка утверждения.</summary>
+    public IReadOnlyDictionary<Guid,(decimal Gross,decimal? Tax)> Rubles {get;init;}=new Dictionary<Guid,(decimal,decimal?)>();
     /// <summary>Читаемые подписи оснований из разрешённой выборки.</summary>
     public IReadOnlyDictionary<int,string> Bases {get;init;}=new Dictionary<int,string>();
     /// <summary>Статьи и ставки по паре из имени состава и кода.</summary>
     public IReadOnlyDictionary<(string,int),string> Lines {get;init;}=new Dictionary<(string,int),string>();
+}
+
+internal static class BankChain
+{
+    // Номер или название просроченного счёта не возвращаются. Из доступной связи нужен только хранитель.
+    internal static async Task<int?> KeeperAsync(ISzDirectory directory,Memo body,DateOnly day,int currency,
+        Choice? primary,CancellationToken ct)
+    {
+        if(primary?.Id==body.Account && primary?.Bank is >0)return primary.Bank;
+        if(body.Recipient is not >0 || body.Account is not >0)return null;
+        var filter=new SzFilter("account-bank",day,body.Recipient,currency,Kind:currency==183?1:2)
+            {BankArea=body is Correspondent?-1:0};
+        var source=(await directory.Find(filter,"",body.Account,ct)).SingleOrDefault();
+        return source?.Id==body.Account && source.Bank>0?source.Bank:null;
+    }
 }
 
 internal sealed record TaxSettings(SinglePayment? Single);
@@ -152,6 +169,8 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
 
     internal async Task<DocumentPage<T>> Open(DocumentEntry entry,Prefill? input,Uri? address,CancellationToken ct,Seed? seed=null)
     {
+        // При навигации между карточками одного типа компонент редактора остаётся тем же.
+        if(address!=null)_=Prefill.Parse(address);
         var user=await actor.CurrentAsync(ct);
         var source=await store.ReadAsync(entry.Id,ct);
         if(!source.HasForm && source.Editable && !entry.Print)
@@ -335,8 +354,9 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
         return page;
     }
 
-    internal async Task<object> Print(DocumentEntry entry,CancellationToken ct)
+    internal async Task<object> Print(DocumentEntry entry,CancellationToken ct,bool approval=false)
     {
+        if(approval && !typeof(Commercial).IsAssignableFrom(typeof(T)))throw new FormatException("Бланк неприменим к этому типу.");
         var page=await Open(entry,null,null,ct);
         var model=page.Session.Input;
         if(entry.Id<=0 || !page.Session.Source.HasForm) throw new FormatException("Электронная форма недоступна.");
@@ -348,7 +368,9 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
         var payer=await Find(person,body.Payer);
         var recipient=await Find(person,body.Recipient);
         var currency=(body as CurrencyTransfer)?.PaymentCurrency??183;
-        var account=await Find(new("account",day,body.Recipient,currency,Kind:currency==183?1:2),body.Account);
+        var account=approval || body.Recipient is not >0?null:
+            await Find(new SzFilter("account",day,body.Recipient,currency,Kind:currency==183?1:2)
+                {BankArea=body is Correspondent?-1:body is CurrencyTransfer?0:1},body.Account);
         var second=body switch {Correspondent c=>c.CorrespondentAccount,CurrencyTransfer x=>x.CorrespondentAccount,_=>null};
         var captions=new Dictionary<int,string>();
         var basis=new List<Choice>();
@@ -362,22 +384,49 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
         var contract=model.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
         var rateDate=Settlement.VatDate(model.Header.Date,day,basis);
         var labels=new Dictionary<(string,int),string>();
+        var converted=new Dictionary<Guid,(decimal,decimal?)>();
+        var fractions=new Dictionary<int,decimal?>();
         foreach(var set in model.Sections.Items)
         foreach(var item in model.Sections.Get<Allocation>(set.Key).Rows.Select(x=>x.Data.Item).Distinct())
         {
             if(set.Key=="budget" && contract==null) continue;
             var filter=set.Key=="budget"?new SzFilter("budget",day,contract!.BasisId):new("vat",rateDate,body.Payer,Other:body.Recipient);
             var label=await Find(filter,item);
-            if(label!=null)labels[(set.Key,item)]=label.Title;
+            if(label==null)continue;
+            labels[(set.Key,item)]=label.Title;
+            if(set.Key=="vat")fractions[item]=label.Fraction;
+        }
+        if(approval && body is Domestic or Correspondent && body.Currency is int resource && resource!=183 && body.Due!=null)
+        {
+            var (mode,value)=body is Domestic d?(d.Mode,d.Rate):
+                (((Correspondent)(Memo)body).Mode,((Correspondent)(Memo)body).Rate);
+            if(mode is int rule)
+            foreach(var row in model.Sections.Get<Allocation>("vat").Rows)
+            {
+                if(!fractions.TryGetValue(row.Data.Item,out var fraction))continue;
+                try
+                {
+                    var rubles=await SzRules.ConvertAsync(row.Data.Amount,resource,rule,value,day,directory,ct);
+                    converted[row.LocalId]=(rubles.Total,SzRules.Included(rubles.Total,fraction));
+                }
+                catch(DocumentRuleException) { /* Суммы в валюте документа печатаются с явной пометкой. */ }
+            }
+        }
+        Choice? intermediary=null;
+        if(!approval && second!=null && await BankChain.KeeperAsync(directory,body,day,currency,account,ct) is int keeper)
+        {
+            var linked=await Find(new SzFilter("account",day,keeper,currency)
+                {Intermediary=true,BankArea=body is Correspondent?1:0},second);
+            if(linked?.Manager==keeper && linked.Currency==currency)intermediary=linked;
         }
         var names=new PrintedNames(payer,recipient,account,await Find(new("currency",day),body.Currency),
             await Find(person,(body as Commercial)?.PayerFor),await Find(person,(body as Commercial)?.RecipientFor))
         {
-            Payment=await Find(new("currency",day),currency),Bases=captions,Lines=labels,
-            Intermediary=account==null?null:await Find(new("account",day,account.Bank,currency),second)
+            Payment=await Find(new("currency",day),currency),Bases=captions,Lines=labels,Rubles=converted,
+            Intermediary=intermediary
         };
-        var history=entry.Messages?await messages.ReadAsync(entry.Id,ct):[];
-        return new { View=page.View,Names=names, Body=(Memo)model.Body,model.Sections,model.Links,Zone=entry.ClientZone,
+        var history=entry.Messages && !approval?await messages.ReadAsync(entry.Id,ct):[];
+        return new { View=page.View,Names=names, Body=(Memo)model.Body,model.Sections,model.Links,Zone=entry.ClientZone,Approval=approval,
             Messages=history.Select(x=>new ClayPrintedMessage(x.Отправитель,x.Получатели,x.Сообщение,x.Отправлено)).ToArray() };
     }
 }

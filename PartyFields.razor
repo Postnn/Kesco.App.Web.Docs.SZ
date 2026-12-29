@@ -1,5 +1,6 @@
 @typeparam T where T:Memo
 @inject ISzDirectory Directory
+@inject IConfiguration Configuration
 @inject IDialogService Dialogs
 @implements IDisposable
 
@@ -40,13 +41,13 @@
             @if(show.Okato && (!SingleTax || fiscal.Okato!=""))
             {
                 <div class="sz-row" data-clay-field="Okato" data-row="okato">
-                    <ClayTextBox Options='Code("ОКАТО","Okato")' Value="@fiscal.Okato" ValueChanged='@(x=>Emit(fiscal with {Okato=x??""}))'/>
+                    <ClayTextBox Options='Code("ОКАТО","Okato")' Value="@fiscal.Okato" ValueChanged='@(x=>Emit(((Fiscal)Body) with {Okato=x??""}))'/>
                 </div>
             }
             @if(show.Oktmo && (!SingleTax || fiscal.Oktmo!=""))
             {
                 <div class="sz-row" data-clay-field="Oktmo" data-row="oktmo">
-                    <ClayTextBox Options='Code("ОКТМО","Oktmo")' Value="@fiscal.Oktmo" ValueChanged='@(x=>Emit(fiscal with {Oktmo=x??""}))'/>
+                    <ClayTextBox Options='Code("ОКТМО","Oktmo")' Value="@fiscal.Oktmo" ValueChanged='@(x=>Emit(((Fiscal)Body) with {Oktmo=x??""}))'/>
                     @if(fiscal.Oktmo.Length>0 && (fiscal.Oktmo.Length is not (8 or 11) || !fiscal.Oktmo.All(char.IsAsciiDigit)))
                     { <span role="alert" class="sz-note">Укажите 8 или 11 цифр ОКТМО.</span> }
                 </div>
@@ -102,6 +103,17 @@
     private int? Second=>Body switch { Correspondent x=>x.CorrespondentAccount,CurrencyTransfer x=>x.CorrespondentAccount,_=>null };
     private SzFilter RecipientFilter=>new("person",Day,Government:Body is Fiscal);
     private Choice? recipient,bank,correspondent,primary,secondary;
+    private int? checkedKeeper;
+    // Отсутствие первого выбора разрешает начать со второго. Непроверенный сохранённый ключ не снимает фильтр.
+    private int? IntermediaryOwner=>bank?.Id??checkedKeeper??(Body.Account==null?null:0);
+    private HashSet<int> clearingExceptions=[];
+
+    /// <inheritdoc/>
+    protected override void OnInitialized()
+    {
+        clearingExceptions=[..Configuration.GetSection("SZ:ClearingExceptions").GetChildren()
+            .Select(x=>int.TryParse(x.Value,out var id)?id:0).Where(id=>id>0)];
+    }
     private string? problem,dateNote;
     private long epoch;
     private (int?,int?,int?,int?,DateOnly)? loaded;
@@ -111,7 +123,7 @@
     private ClayTextBoxOptions Code(string label,string id)=>new()
         { Label=label,LabelPlacement=ClayLabelPlacement.Left,DraftKey=id,ReadOnly=PayeeLocked,MaxLength=id=="Oktmo"?11:50 };
     private SzFilter Filter(bool second,bool banks=false,bool selected=false)=>new(banks?"bank":"account",Day,
-        second?bank?.Id:Body.Recipient,Payment,banks || selected?null:second?correspondent?.Id:bank?.Id,
+        second?IntermediaryOwner:Body.Recipient,Payment,banks || selected?null:second?correspondent?.Id:bank?.Id,
         second?null:Fx?2:1) { BankArea=Body is Correspondent?second?1:-1:Fx?0:1,Intermediary=second };
 
     private RenderFragment Represented(bool payer)=>@<div class="sz-row sz-flag" data-row="@(payer?"payer-for":"recipient-for")">
@@ -195,8 +207,9 @@
             }
             <div class="sz-row" data-row="clearing">
                 <Lookup Label="к/с" FieldKey="@(key+"Clearing")" Filter="Filter(second,true)" Revision="S.Revision"
-                    Value="selected?.Id" Locked="locked" Pick="@(x=>SelectBank(second,x))" Project="@(x=>x.Clearing)"/>
-                @if(selected!=null && string.IsNullOrWhiteSpace(selected.Clearing))
+                    Value="selected?.Id" Locked="locked" Required="@(selected==null || !clearingExceptions.Contains(selected.Id))"
+                    Pick="@(x=>SelectBank(second,x))" Project="@(x=>x.Clearing)"/>
+                @if(selected!=null && !clearingExceptions.Contains(selected.Id) && string.IsNullOrWhiteSpace(selected.Clearing))
                 {<span class="sz-note" role="status">У банка не указан корреспондентский счёт.</span>}
             </div>
             <div class="sz-row" data-row="bic">
@@ -228,6 +241,7 @@
             bank=correspondent=null;
         }
         primary=secondary=null;
+        checkedKeeper=null;
         bool Current()=>version==epoch && !token.IsCancellationRequested && S==owner && target==Identity;
         async Task<Choice?> Get(SzFilter filter,int? id)=>id==null?null:
             (await Directory.Find(filter,"",id,token)).SingleOrDefault();
@@ -248,6 +262,12 @@
             }
             if(Second!=null)
             {
+                if(Body.Account!=null && Payment is int currency)
+                {
+                    var keeper=await BankChain.KeeperAsync(Directory,Body,Day,currency,first,token);
+                    if(!Current())return;
+                    checkedKeeper=keeper;
+                }
                 var other=await Get(Filter(true,selected:true),Second);
                 if(!Current())return;
                 if(Body.Account==null && bank==null && other!=null)
