@@ -71,6 +71,29 @@ internal sealed record Prefill(int? Source,int? Field,int? Parent,int? Person,in
     }
 }
 
+internal sealed class MemoPage<T>(DocumentSession<T> session,IDocumentActor actor,IDocumentStore<T> store)
+    : DocumentPage<T>(session,actor,store) where T:Memo
+{
+    /// <inheritdoc/>
+    protected override string Field(string path)=>path switch
+    {
+        "60" or "541" or "180" or "557" or "566"=>"Плательщик",
+        "61" or "542" or "181" or "558" or "567"=>"Получатель",
+        "62" or "544" or "182" or "560" or "569" or "Account"=>"Банк и счёт получателя",
+        "CorrespondentAccount"=>"Счёт банка и корреспондент",
+        "67" or "536" or "174" or "552" or "564"=>"Due",
+        "68" or "537" or "184" or "553"=>"Amount",
+        "69" or "538" or "173"=>"Валюта суммы",
+        "178" or "PaymentCurrency"=>"Валюта платежа",
+        "72" or "547" or "179" or "563" or "570"=>"Purpose",
+        "561"=>"Kbk",
+        "571"=>"Period",
+        "1519" or "1520" or "Status"=>"Статус плательщика",
+        "TaxKind"=>"Вид налога",
+        _=>path
+    };
+}
+
 internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<T> store,IDocumentActor actor,
     ISzDirectory directory,Launch launch,IDocumentMessages messages) where T:Memo
 {
@@ -88,7 +111,7 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
             ViewOnly=args.TryGetValue("readonly",out var val) && val.ToString().ToLowerInvariant() is "yes" or "1",
             SuppressSignatures=args.TryGetValue("noSign",out var flag) && flag.ToString()!="0"
         };
-        var page=new DocumentPage<T>(session,actor,store);
+        var page=new MemoPage<T>(session,actor,store);
         if(entry.Print) return page;
 
         if(!session.Editable) return page;

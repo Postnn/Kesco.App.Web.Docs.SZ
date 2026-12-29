@@ -8,7 +8,7 @@
     <base href="@($"{Request.Request.PathBase}/")"/>
     <meta name="viewport" content="width=device-width,initial-scale=1"/>
     <link rel="stylesheet" href="Kesco.App.Web.Docs.SZ.styles.css"/>
-    <title>Служебные записки</title>
+    <HeadOutlet @rendermode="new InteractiveServerRenderMode(prerender:false)"/>
     <ClayAssetHead Assets="PageAssets"/>
 </head>
 <body>

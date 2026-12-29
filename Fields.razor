@@ -17,7 +17,9 @@
 <section class="sz-fields">
     <div data-clay-field="Due"><ClayDatePicker Options='new(){Label="Дата платежа",Required=true,ReadOnly=Locked,DraftKey="Due"}'
         Value="m.Due?.ToDateTime(TimeOnly.MinValue)" ValueChanged="@(x=>Set(m with { Due=x.HasValue?DateOnly.FromDateTime(x.Value):null }))"/></div>
-    <ClayNumber Options='Num("Сумма","Amount",2,fund!=null)' Value="m.Amount" ValueChanged="SetAmount"/>
+    <div data-clay-field="Amount">
+        <ClayNumber Options='Num("Сумма","Amount",2,fund!=null)' Value="m.Amount" ValueChanged="SetAmount"/>
+    </div>
     <Lookup Label="Плательщик" Latin="@(fx!=null)" Filter='new("person",Day,Payer:true)' Revision="S.Revision" Locked="Locked"
         Value="m.Payer" Pick="@(x=>Set(commerce==null?m with {Payer=x?.Id}:Settlement.Party(commerce,true,x?.Id)))"/>
     <Lookup Label="Получатель" Latin="@(fx!=null)" Filter='new("person",Day,Government:fiscal!=null)' Revision="S.Revision" Locked="@(Locked || Stp)"
@@ -104,23 +106,29 @@
     {
         <Lookup Label="Статус плательщика" Filter='new(fund==null?"tax-status":"fund-status",Day)' Revision="S.Revision"
             Locked="Locked" Value="fiscal.Status" Pick="@(x=>Set(fiscal with {Status=x?.Id}))"/>
-        <div>
+        <div data-clay-field="Period">
             <ClayTextBox Options='Text("Налоговый период","Period",fund!=null)' Value='@S.Raw.GetValueOrDefault("Period",fiscal.Period)' ValueChanged="Period"/>
             <details><summary>Формат периода</summary>ГД.00 / Year · КВ.01–04 / Quarter · МС.01–12 / Month · ДК.01–36 / Decade. Пример МС.01.2026.</details>
         </div>
         @if(SzRules.Territories(fiscal,S.Input.Header.Date,DateOnly.FromDateTime(DateTime.Today)).Okato)
         {
-            <ClayTextBox Options='Text("ОКАТО","Okato")' Value="@fiscal.Okato" ValueChanged='@(x=>Set(fiscal with {Okato=x??""}))'/>
+            <div data-clay-field="Okato">
+                <ClayTextBox Options='Text("ОКАТО","Okato")' Value="@fiscal.Okato" ValueChanged='@(x=>Set(fiscal with {Okato=x??""}))'/>
+            </div>
         }
         @if(SzRules.Territories(fiscal,S.Input.Header.Date,DateOnly.FromDateTime(DateTime.Today)).Oktmo)
         {
-            <ClayTextBox Options='Text("ОКТМО","Oktmo")' Value="@fiscal.Oktmo" ValueChanged='@(x=>Set(fiscal with {Oktmo=x??""}))'/>
+            <div data-clay-field="Oktmo">
+                <ClayTextBox Options='Text("ОКТМО","Oktmo")' Value="@fiscal.Oktmo" ValueChanged='@(x=>Set(fiscal with {Oktmo=x??""}))'/>
+            </div>
         }
         @if(payment!=null)
         {
             <Lookup Label="Вид налога" Filter='new("tax-kind",Day)' Revision="S.Revision" Locked="@(Locked || Stp)"
                 Value="payment.TaxKind" Pick="@(x=>Set(payment with {TaxKind=x?.Id}))"/>
-            <ClayTextBox Options='Text("КБК","Kbk",true)' Value="@payment.Kbk" ValueChanged='@(x=>Set(payment with {Kbk=x??""}))'/>
+            <div data-clay-field="Kbk">
+                <ClayTextBox Options='Text("КБК","Kbk",true)' Value="@payment.Kbk" ValueChanged='@(x=>Set(payment with {Kbk=x??""}))'/>
+            </div>
             @if(S.Source.Id==0){<ClayToolbarButton Options='new(){Text="Единый налоговый платёж"}' OnClick="SingleTax" Disabled="@(Locked || Stp)"/>}
             else { <a href="@($"sz4.aspx?parentID={S.Source.Id}")" target="_blank" rel="noopener">Скопировать в новую записку</a> }
         }
@@ -144,13 +152,16 @@
             }
         }
     }
-    <div class="sz-full">
+    <div class="sz-full" data-clay-field="Purpose">
         <ClayTextArea Options='new(){Label="Назначение платежа",Required=true,ReadOnly=Locked || Stp,DraftKey="Purpose"}'
             Value="@m.Purpose" ValueChanged='@(x=>Set(m with {Purpose=x??""}))'/>
         <span>@m.Purpose.Length / 210</span>
 
         @if(problem!=null){<MudText Color="Color.Error" role="alert">@problem</MudText>}
-        @foreach(var issue in S.Issues){ <MudText Color="@(issue.Blocks?Color.Error:Color.Warning)">@issue.Message</MudText> }
+        @foreach(var issue in S.Issues.Where(x=>!x.Blocks).DistinctBy(x=>x.Message))
+        {
+            <MudText Color="@(issue.Blocks?Color.Error:Color.Warning)">@issue.Message</MudText>
+        }
     </div>
 </section>
 @code {
@@ -363,7 +374,7 @@
         return Set(updated with {Amount=SzRules.Lines(updated,profile:Profile).Sum(x=>x.Amount)});
     }
     private Task<bool> Confirm(string text)=>new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal)
-        .ConfirmAsync("Служебная записка",text,Events.Lifetime);
+        .ConfirmAsync(Page.View.Title,text,Events.Lifetime);
 
     private async Task Period(string? text)
     {
