@@ -1,13 +1,22 @@
 @using Clayzor.Lib.Web.Controls.Components.Select
+@using Clayzor.Lib.Web.Controls.Services
 @inject ISzDirectory Directory
+@inject IConfiguration Config
+@inject ClaySelectAdvancedSearchService Search
+@inject ClayFormWindowService Windows
 @implements IDisposable
 @{
     var current=source;
 }
-<div data-clay-field="@Label">
+<div class="sz-lookup" data-clay-field="@(FieldKey??Label)" title="@Hint">
     <ClaySelect TItem="Choice" TValue="int?" @key="current" Options="options" Value="Value"
-        ValueSelector="@(x=>(int?)x.Id)" TextSelector="@(x=>x.Title)" DataSource="current"
-        Cleared="@(()=>Accept(current,null))" SelectedItemChanged="@(x=>x==null?Task.CompletedTask:Accept(current,x))"/>
+        ValueSelector="@(x=>(int?)x.Id)" TextSelector="Display" DataSource="current"
+        AdvancedSearch="@(options.AlwaysShowAdvancedSearch?Advanced:null)" ViewItem="@(card?View:null)"
+        Cleared="@(()=>Accept(current,null))" ValueChanged="@(x=>x.HasValue?Accept(current,x):Task.CompletedTask)">
+        <ItemTemplate Context="item">
+            <span title="@item.Title">@RowText(item)</span>
+        </ItemTemplate>
+    </ClaySelect>
     @if(Latin && description!=null){<MudText Typo="Typo.caption">@description</MudText>}
     @if(problem!=null){<MudText Color="Color.Error" role="alert">@problem</MudText>}
 </div>
@@ -17,6 +26,12 @@
     [Parameter,EditorRequired] public SzFilter Filter {get;set;}=null!;
     /// <summary>Подпись.</summary>
     [Parameter] public string Label {get;set;}="";
+    /// <summary>Неизменяемый адрес поля при раздельном показе реквизитов одного лица.</summary>
+    [Parameter] public string? FieldKey {get;set;}
+    /// <summary>Поле для отображения в выбранной строке.</summary>
+    [Parameter] public Func<Choice,string?>? Project {get;set;}
+    /// <summary>Подсказка при отсутствии выбора.</summary>
+    [Parameter] public string? Hint {get;set;}
     /// <summary>Текущий ключ.</summary>
     [Parameter] public int? Value {get;set;}
     /// <summary>Заблокированное поле.</summary>
@@ -32,6 +47,10 @@
     private Source source=null!;
     private readonly ClaySelectOptions options=new() { LabelPlacement=ClayLabelPlacement.Left };
     private long ticket;
+    private bool card;
+    private int? applied;
+    private Choice? verified;
+    [CascadingParameter] private ClayDocumentEvents? Events {get;set;}
     private string? problem,description;
     private int? described;
     private readonly CancellationTokenSource life=new();
@@ -40,8 +59,12 @@
     {
         if(source?.Filter!=Filter) { source=new(Directory,Filter); ticket++; problem=null;described=null;description=null; }
         options.Label=Label;
+        options.Placeholder=Hint??"";
         options.ReadOnly=Locked;
         options.Required=Required;
+        options.SuppressRequiredMessage=true;
+        options.AlwaysShowAdvancedSearch=DirectoryLinks.Search(Config,Filter,FieldKey??Label,"")!=null;
+        card=DirectoryLinks.Card(Config,Filter,Value??1)!=null;
         if(!Latin || described==Value)return;
         var key=described=Value;
         var current=source;
@@ -58,18 +81,82 @@
 
     }
 
-    private async Task Accept(Source origin,Choice? selected)
+    private string Display(Choice x)=>Project==null?x.Title:Project(x)??"";
+    private string RowText(Choice item)
+    {
+        var projected=Display(item);
+        return string.IsNullOrEmpty(projected) || item.Title.Contains(projected,StringComparison.OrdinalIgnoreCase)
+            ?item.Title:projected+" · "+item.Title;
+    }
+
+    private async Task View(Choice selected)
+    {
+        var origin=source;
+        var start=Revision;
+        try
+        {
+            if(selected.Id!=Value || Locked)return;
+            var checkedItem=await origin.GetByIdAsync(selected.Id,life.Token);
+            if(source!=origin || start!=Revision || life.IsCancellationRequested || Locked || Value!=selected.Id)return;
+            if(checkedItem==null || DirectoryLinks.Card(Config,origin.Filter,selected.Id) is not {} link ||
+                !await Windows.OpenAsync(link,Filter.Source=="account"?"store":"person",life.Token))
+                problem="Не удалось открыть карточку. Проверьте доступ и разрешение всплывающих окон.";
+        }
+        catch(Exception){if(!life.IsCancellationRequested && source==origin)problem="Не удалось проверить доступ к карточке.";}
+    }
+
+    private async Task<ClaySelectExternalResult<Choice,int?>?> Advanced(ClaySelectAdvancedSearchContext context)
+    {
+        if(Locked || DirectoryLinks.Search(Config,Filter,FieldKey??Label,context.SearchText) is not {} url)return null;
+        var origin=source;
+        var version=Revision;
+        var initial=Value;
+        var turn=++ticket;
+        using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(life.Token,Events?.Lifetime??default);
+        bool Current()=>!lifetime.IsCancellationRequested && !Locked && source==origin && version==Revision &&
+            Value==initial && ticket==turn;
+        try
+        {
+            await Search.OpenItemAsync<Choice,int?>(url,(id,_)=>new Choice {Id=id},async (result,ct)=>
+            {
+                if(!Current() || ct.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
+                var choice=await origin.GetByIdAsync(result.Item?.Id,ct);
+                if(!Current() || ct.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
+                if(choice==null)
+                {
+                    problem="Выбранная запись не соответствует условиям формы.";
+                    await InvokeAsync(StateHasChanged);
+                    return ClaySelectReturnDecision.Rejected;
+                }
+                verified=choice;
+                applied=null;
+                try
+                {
+                    var decision=await context.ApplyAsync(ClaySelectExternalResult<Choice,int?>.FromItem(choice),ct);
+                    if(decision!=ClaySelectReturnDecision.Accepted)return decision;
+                    return applied==choice.Id && Value==choice.Id ? decision : ClaySelectReturnDecision.Indeterminate;
+                }
+                finally{verified=null;}
+            },lifetime.Token);
+        }
+        catch(OperationCanceledException) when(lifetime.IsCancellationRequested){}
+        catch(Exception){if(Current())problem="Не удалось открыть справочник или принять ответ.";}
+        return null;
+    }
+
+    private async Task Accept(Source origin,int? selected)
     {
         if(Locked || source!=origin) return;
         var id=++ticket;
         var start=Revision;
         try
         {
-            var choice=selected==null?null:await origin.GetByIdAsync(selected.Id,life.Token);
+            var choice=selected==null?null:verified?.Id==selected?verified:await origin.GetByIdAsync(selected,life.Token);
             if(life.IsCancellationRequested || id!=ticket || start!=Revision || Locked) return;
             if(selected!=null && choice==null){problem="Выбор устарел. Повторите поиск.";return;}
             problem=null;
             await Pick.InvokeAsync(choice);
+            applied=choice?.Id;
         }
         catch(OperationCanceledException) when(life.IsCancellationRequested) {}
         catch(Exception) { if(id==ticket && start==Revision) problem="Не удалось проверить выбор."; }

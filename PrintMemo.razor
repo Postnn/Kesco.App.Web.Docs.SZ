@@ -2,7 +2,7 @@
 @inject IConfiguration Configuration
 <ClayDocumentPrint View="View" ClientZone="Zone" Messages="Messages">
     <ChildContent>
-        <h2>Платёж от @Body.Due?.ToString("dd.MM.yyyy")</h2>
+        <p>Дата оплаты · @Body.Due?.ToString("dd.MM.yyyy")</p>
         <p>Плательщик · @Name(Names.Payer)</p>
         <p>Получатель · @Name(Names.Recipient)</p>
         <p>Счёт · @Name(Names.Account)</p>
@@ -31,7 +31,7 @@
     <Sections>
         @foreach(var set in Sections.Items)
         {
-            <h3>@(set.Key=="vat"?"НДС":"Бюджет")</h3>
+            <p><strong>@(set.Key=="vat"?"НДС":"Бюджет")</strong></p>
             @foreach(var row in Sections.Get<Allocation>(set.Key).Rows){ <p>№ @row.Data.Item · @row.Data.Amount · @row.Data.Tax</p> }
         }
     </Sections>

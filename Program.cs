@@ -66,9 +66,7 @@ di.AddScoped<ISzDirectory>(s=>new SzDirectory(s.GetRequiredService<DocumentSourc
         : null));
 di.AddScoped<Launch>();
 var stp=config.GetSection("STP");
-var single=int.TryParse(stp["Year"],out var year) && int.TryParse(stp["RecipientId"],out var recipient)
-    && int.TryParse(stp["RecipientRSId"],out var account)
-    ? new SinglePayment(year,recipient,account,stp["KBK"]??"",stp["Purpose"]??"") : null;
+var single=SinglePayment.From(stp["Year"],stp["RecipientId"],stp["RecipientRSId"],stp["KBK"],stp["Purpose"]);
 var years=config.GetSection("SZ:Periods");
 int ReadYear(string key)=>int.TryParse(years[key],out var value)?value:0;
 var profile=years.Exists()?new Generations(ReadYear("Date11"),ReadYear("Date12"),ReadYear("Date14"),ReadYear("Date17")):Generations.Legacy;

@@ -1,10 +1,11 @@
 @page "/autosz.ashx"
 <PageTitle>Заполнение служебной записки</PageTitle>
+<ClayPageHeader Title="Заполнение служебной записки"/>
 @inject NavigationManager Nav
 @inject ISzDirectory Directory
 @inject DocumentRegistry Registry
 @implements IDisposable
-@if(error!=null){<MudAlert Severity="Severity.Warning">@error</MudAlert>}
+@if(error!=null){<ClayAlert Severity="Severity.Warning" Message="@error"/>}
 else {<MudProgressLinear Indeterminate="true"/>}
 @code {
     private readonly CancellationTokenSource life=new();

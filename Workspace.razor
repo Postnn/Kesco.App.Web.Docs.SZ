@@ -23,5 +23,13 @@
         if(new[]{"DocId","fieldId","parentID","currentperson","contractId","auto"}.Any(query.ContainsKey))generation++;
         return Task.CompletedTask;
     }
-    private RenderFragment Actions => @<ClayFormActions Form="@(new ClayFormHelp("SZ/"+new Uri(Nav.Uri).Segments.Last()))" />;
+    private string HelpPath
+    {
+        get
+        {
+            var path=Nav.ToBaseRelativePath(Nav.Uri).Split('?', '#')[0].Trim('/');
+            return "SZ/"+(path.Length==0?"master.aspx":path);
+        }
+    }
+    private RenderFragment Actions => @<ClayFormActions Form="@(new ClayFormHelp(HelpPath))" />;
 }

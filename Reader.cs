@@ -90,6 +90,9 @@ internal sealed class MemoPage<T>(DocumentSession<T> session,IDocumentActor acto
         "571"=>"Period",
         "1519" or "1520" or "Status"=>"Статус плательщика",
         "TaxKind"=>"Вид налога",
+        "1441"=>"vat",
+        "vat" or "budget" when Session.Input.Sections.Get<Allocation>(path) is {Rows.Length:>0} section
+            =>section.CellKey(section.Rows[0].LocalId,"Amount"),
         _=>path
     };
 }
@@ -104,7 +107,7 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
         var user=await actor.CurrentAsync(ct);
         var source=await store.ReadAsync(entry.Id,ct);
         if(!source.HasForm && source.Editable && !entry.Print)
-            source=source with {Content=source.Content with {Body=source.Content.Body with {Due=source.Content.Header.Date,Currency=183}}};
+            source=source with {Content=source.Content with {Body=source.Content.Body with {Currency=source.Content.Body is Fiscal?183:null}}};
         var args=QueryHelpers.ParseQuery(address?.Query??"");
         var session=new DocumentSession<T>(definition,store,source,entry.Id,user.Id,entry.Print)
         {
@@ -126,7 +129,7 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
             var from=await store.ReadAsync(parent,ct);
             from.Require(2328,parent,user.Id);
             if(!from.HasForm) throw new FormatException("Нет исходной электронной формы.");
-            memo=from.Content.Body with { Due=day };
+            memo=from.Content.Body with { Due=null };
             data=data with { Header=data.Header with { Description=from.Content.Header.Description } };
         }
         else if(entry.Id==0 && seed!=null && seed.Actor==user.Id && seed.Type==definition.Map.Type && input?.Source==null)

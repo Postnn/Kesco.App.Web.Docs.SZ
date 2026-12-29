@@ -1,0 +1,372 @@
+@typeparam T where T:Memo
+@inject ISzDirectory Directory
+@implements IDisposable
+
+<div class="sz-row" data-row="payer">
+    <Lookup Label="Плательщик" Filter='new("person",Day,Payer:true)' Revision="S.Revision" Locked="Locked"
+        Value="Body.Payer" Pick="ChangePayer" Project="PersonName" Latin="Fx"/>
+    @if(Fx){<span class="sz-en">Ordering customer</span>}
+</div>
+@if(Body is Commercial){@Represented(true)}
+<section class="sz-group" aria-label="Получатель" data-group="recipient">
+    <div class="sz-group-title">Получатель:
+        @if(Fx){<span class="sz-en">Beneficiary</span>}
+    </div>
+    <div class="sz-parts">
+        <div class="sz-row" data-row="recipient">
+            <Lookup Label="@(Fx?"Наименование получателя":"Наименование")" FieldKey="Получатель"
+                Filter="RecipientFilter" Revision="S.Revision" Locked="PayeeLocked"
+                Value="Body.Recipient" Pick="ChangeRecipient" Project="PersonName"/>
+            @if(Fx){<span class="sz-en">Beneficiary full name</span>}
+        </div>
+        @if(Fx)
+        {
+            @Address("Адрес получателя","Beneficiary address",recipient)
+        }
+        else
+        {
+            <div class="sz-row" data-row="inn">
+                <Lookup Label="ИНН" FieldKey="RecipientInn" Filter="RecipientFilter" Revision="S.Revision"
+                    Value="Body.Recipient" Pick="ChangeRecipient" Locked="PayeeLocked" Project="@(x=>x.Inn)"/>
+                @if(recipient!=null && string.IsNullOrEmpty(recipient.Inn))
+                { <span role="status" class="sz-note">У выбранного получателя нет ИНН.</span> }
+            </div>
+        }
+        @if(Body is Fiscal fiscal)
+        {
+            var show=SzRules.Territories(fiscal,S.Input.Header.Date,DateOnly.FromDateTime(DateTime.Today));
+            <div class="sz-row sz-value" data-row="kpp"><span>КПП:</span><output>@recipient?.Kpp</output></div>
+            @if(show.Okato && (!SingleTax || fiscal.Okato!=""))
+            {
+                <div class="sz-row" data-clay-field="Okato" data-row="okato">
+                    <ClayTextBox Options='Code("ОКАТО","Okato")' Value="@fiscal.Okato" ValueChanged='@(x=>Emit(fiscal with {Okato=x??""}))'/>
+                </div>
+            }
+            @if(show.Oktmo && (!SingleTax || fiscal.Oktmo!=""))
+            {
+                <div class="sz-row" data-clay-field="Oktmo" data-row="oktmo">
+                    <ClayTextBox Options='Code("ОКТМО","Oktmo")' Value="@fiscal.Oktmo" ValueChanged='@(x=>Emit(fiscal with {Oktmo=x??""}))'/>
+                    @if(fiscal.Oktmo.Length>0 && (fiscal.Oktmo.Length is not (8 or 11) || !fiscal.Oktmo.All(char.IsAsciiDigit)))
+                    { <span role="alert" class="sz-note">Укажите 8 или 11 цифр ОКТМО.</span> }
+                </div>
+            }
+        }
+        @if(Body is Correspondent || Fx){@Account(false)}
+        @if(Body is Correspondent){@Bank(false)}
+    </div>
+</section>
+@if(Body is Commercial){@Represented(false)}
+@if(Body is not Correspondent)
+{
+    <section class="sz-group" aria-label="Реквизиты получателя" data-group="details">
+        <div class="sz-group-title">Реквизиты получателя:
+            @if(Fx){<span class="sz-en">Beneficiary details</span>}
+        </div>
+        <div class="sz-parts">
+            @if(!Fx){@Account(false)}
+            @Bank(false)
+        </div>
+    </section>
+}
+@if(Body is Correspondent or CurrencyTransfer)
+{
+    <section class="sz-group" aria-label="Реквизиты банка корреспондента" data-group="correspondent">
+        <div class="sz-group-title">Реквизиты банка корреспондента:
+            @if(Fx){<span class="sz-en">Intermediary bank's details</span>}
+        </div>
+        <div class="sz-parts">
+            @Account(true)
+            @Bank(true)
+        </div>
+    </section>
+}
+@if(problem!=null){<div class="sz-note" role="alert">@problem</div>}
+
+@code {
+    /// <summary>Тот же владелец, что у шапки и команд документа.</summary>
+    [Parameter,EditorRequired] public DocumentPage<T> Page {get;set;}=null!;
+    /// <summary>Блокировка реквизитов заполненного ЕНП.</summary>
+    [Parameter] public bool SingleTax {get;set;}
+    /// <summary>Передача одного согласованного изменения.</summary>
+    [Parameter,EditorRequired] public EventCallback<Memo> Changed {get;set;}
+    [CascadingParameter] private ClayDocumentEvents Events {get;set;}=null!;
+    private DocumentSession<T> S=>Page.Session;
+    private Memo Body=>S.Input.Body;
+    private bool Fx=>Body is CurrencyTransfer;
+    private bool Locked=>!S.Editable || S.Busy || Events.Lifetime.IsCancellationRequested;
+    private bool PayeeLocked=>Locked || SingleTax;
+    private DateOnly Day=>Body.Due??S.Input.Header.Date;
+    private int? Payment=>Body is CurrencyTransfer fx?fx.PaymentCurrency:183;
+    private int? Second=>Body switch { Correspondent x=>x.CorrespondentAccount,CurrencyTransfer x=>x.CorrespondentAccount,_=>null };
+    private SzFilter RecipientFilter=>new("person",Day,Government:Body is Fiscal);
+    private Choice? recipient,bank,correspondent,primary,secondary;
+    private string? problem;
+    private long epoch;
+    private (int?,int?,int?,int?,DateOnly)? loaded;
+    private (int?,int?,int?,int?,DateOnly) Identity=>(Body.Recipient,Body.Account,Second,Payment,Day);
+
+    private string? PersonName(Choice x)=>Fx && !string.IsNullOrWhiteSpace(x.Latin)?x.Latin:x.Name??x.Title;
+    private ClayTextBoxOptions Code(string label,string id)=>new()
+        { Label=label,LabelPlacement=ClayLabelPlacement.Left,DraftKey=id,ReadOnly=PayeeLocked,MaxLength=id=="Oktmo"?11:50 };
+    private SzFilter Filter(bool second,bool banks=false,bool selected=false)=>new(banks?"bank":"account",Day,
+        second?bank?.Id:Body.Recipient,Payment,banks || selected?null:second?correspondent?.Id:bank?.Id,
+        second?null:Fx?2:1) { BankArea=Body is Correspondent?second?1:-1:Fx?0:1,Intermediary=second };
+
+    private RenderFragment Represented(bool payer)=>@<div class="sz-row sz-flag" data-row="@(payer?"payer-for":"recipient-for")">
+        @{
+            var model=(Commercial)Body;
+            var id=payer?model.Payer:model.Recipient;
+            var prior=payer?model.PayerFor:model.RecipientFor;
+            var active=prior!=null && prior!=id;
+            var label=payer?"плательщик за":"получатель за";
+        }
+        @if(!Locked || active)
+        {
+            <ClayCheckbox Label="@(label+":")" State="active" Disabled="@(Locked || id==null && prior==null)"
+                StateChanged="@(x=>Toggle(payer,x==true))"/>
+            @if(active)
+            {
+                <div class="sz-bare">
+                    <Lookup Label="@(payer?"За плательщика":"За получателя")" Filter='new("person",Day)'
+                        Revision="S.Revision" Value="prior" Locked="Locked" Pick="@(x=>Represent(payer,x))"/>
+                </div>
+            }
+            @if(Fx){<span class="sz-en">@(payer?"Ordering customer for":"Beneficiary for")</span>}
+        }
+    </div>;
+
+    private RenderFragment Address(string label,string english,Choice? item)=>@<div class="sz-row sz-value">
+        <span>@label:<span class="sz-en">@english</span></span>
+        <output>
+            @(item?.Address is {Length:>0} address?address:item?.LocalAddress)
+            @if(item!=null && (string.IsNullOrWhiteSpace(item.Latin) || string.IsNullOrWhiteSpace(item.Address)))
+            { <span class="sz-note">Проверьте наименование и адрес на латинице.</span> }
+        </output>
+    </div>;
+
+    private RenderFragment Account(bool second)=>@<div class="sz-row" data-row="@(second?"second-account":"account")">
+        <Lookup Label="@(Fx?second?"Счёт банка получателя":"IBAN/Счёт получателя":"р/с")"
+            FieldKey="@(second?"Счёт банка и корреспондент":"Банк и счёт получателя")"
+            Filter="Filter(second)" Revision="S.Revision" Locked="@(PayeeLocked || Payment==null)"
+            Required="@(!second || !Fx)" Value="@(second?Second:Body.Account)" Pick="@(x=>SelectAccount(second,x))"
+            Project="@(x=>string.IsNullOrEmpty(x.Number)?x.Title:x.Number)"/>
+        @if(Fx){<span class="sz-en">@(second?"Beneficiary’s bank account":"Beneficiary account")</span>}
+        @if((second?secondary:primary)?.Branch is {Length:>0} branch){<div class="sz-under">в @branch</div>}
+    </div>;
+
+    private RenderFragment Bank(bool second)=>@<text>
+        @{
+            var selected=second?correspondent:bank;
+            var name=Fx?second?"Банк корреспондент":"Наименование банка получателя":second?"Наименование":"Наименование банка";
+            var required=!second || !Fx;
+            var locked=PayeeLocked || Payment==null;
+            var key=second?"Correspondent":"Bank";
+        }
+        <div class="sz-row" data-row="@(second?"second-bank":"bank")">
+            <Lookup Label="@name" FieldKey="@key" Filter="Filter(second,true)" Revision="S.Revision" Locked="locked"
+                Required="required" Value="selected?.Id" Pick="@(x=>SelectBank(second,x))" Project="PersonName"/>
+            @if(Fx){<span class="sz-en">@(second?"Intermediary bank":"Beneficiary’s bank")</span>}
+        </div>
+        @if(Fx)
+        {
+            @Address(second?"Адрес банка корреспондента":"Адрес банка получателя",
+                second?"Intermediary bank’s address":"Beneficiary’s bank address",selected)
+            <div class="sz-row">
+                <Lookup Label="@(second?"Свифт банка корреспондента":"Свифт банка получателя")" FieldKey="@(key+"Swift")"
+                    Filter="Filter(second,true)" Revision="S.Revision" Value="selected?.Id" Locked="locked"
+                    Required="required" Pick="@(x=>SelectBank(second,x))" Project="@(x=>x.Swift)"/>
+                <span class="sz-en">@(second?"Intermediary bank’s SWIFT":"Beneficiary SWIFT")</span>
+                @if(selected!=null && string.IsNullOrWhiteSpace(selected.Swift))
+                {<span class="sz-note" role="status">У банка не указан SWIFT.</span>}
+            </div>
+        }
+        else if(second || Body is not Correspondent)
+        {
+            @if(second)
+            {
+                <div class="sz-row">
+                    <Lookup Label="ИНН" FieldKey="CorrespondentInn" Filter="Filter(true,true)" Revision="S.Revision"
+                        Value="selected?.Id" Locked="locked" Pick="@(x=>SelectBank(true,x))" Project="@(x=>x.Inn)"/>
+                    @if(selected!=null && string.IsNullOrWhiteSpace(selected.Inn))
+                    {<span class="sz-note" role="status">У корреспондента не указан ИНН.</span>}
+                </div>
+            }
+            <div class="sz-row" data-row="clearing">
+                <Lookup Label="к/с" FieldKey="@(key+"Clearing")" Filter="Filter(second,true)" Revision="S.Revision"
+                    Value="selected?.Id" Locked="locked" Pick="@(x=>SelectBank(second,x))" Project="@(x=>x.Clearing)"/>
+                @if(selected!=null && string.IsNullOrWhiteSpace(selected.Clearing))
+                {<span class="sz-note" role="status">У банка не указан корреспондентский счёт.</span>}
+            </div>
+            <div class="sz-row" data-row="bic">
+                <Lookup Label="БИК" FieldKey="@(key+"Bic")" Filter="Filter(second,true)" Revision="S.Revision"
+                    Value="selected?.Id" Locked="locked" Pick="@(x=>SelectBank(second,x))" Project="@(x=>x.Bic)"/>
+                @if(selected!=null && string.IsNullOrWhiteSpace(selected.Bic))
+                {<span class="sz-note" role="status">У банка не указан БИК.</span>}
+            </div>
+        }
+    </text>;
+
+    /// <inheritdoc/>
+    protected override async Task OnParametersSetAsync()
+    {
+        if(loaded==Identity)return;
+        var previous=loaded;
+        var target=Identity;
+        loaded=target;
+        var version=++epoch;
+        var token=Events.Lifetime;
+        var owner=S;
+        problem=null;
+        if(previous?.Item1!=target.Item1 || previous?.Item4!=target.Item4 || previous?.Item5!=target.Item5)
+        {
+            recipient=null;
+            bank=correspondent=null;
+        }
+        primary=secondary=null;
+        bool Current()=>version==epoch && !token.IsCancellationRequested && S==owner && target==Identity;
+        async Task<Choice?> Get(SzFilter filter,int? id)=>id==null?null:
+            (await Directory.Find(filter,"",id,token)).SingleOrDefault();
+        try
+        {
+            var party=await Get(RecipientFilter,Body.Recipient);
+            if(!Current())return;
+            recipient=party;
+            var first=await Get(Filter(false,selected:true),Body.Account);
+            if(!Current())return;
+            primary=first;
+            if(Body.Account!=null)
+            {
+                var value=await Get(Filter(false,true),first?.Bank);
+                if(!Current())return;
+                bank=value;
+                if(first==null)problem="Счёт получателя недоступен на дату платежа. Повторите выбор.";
+            }
+            if(Second!=null)
+            {
+                var other=await Get(Filter(true,selected:true),Second);
+                if(!Current())return;
+                if(Body.Account==null && bank==null && other!=null)
+                {
+                    var keeper=await Get(Filter(false,true),other.Manager);
+                    if(!Current())return;
+                    bank=keeper;
+                }
+                var matched=await Get(Filter(true,true),other?.Bank);
+                if(!Current())return;
+                secondary=other;
+                correspondent=matched;
+                if(other==null)problem=(problem==null?"":problem+" ")+"Счёт банка получателя недоступен на дату платежа. Повторите выбор.";
+            }
+        }
+        catch(Exception){if(Current())problem="Не удалось проверить банковские реквизиты.";}
+    }
+
+    private Task Emit(Memo value)=>Locked?Task.CompletedTask:Changed.InvokeAsync(value);
+    private Task ChangePayer(Choice? x)=>Emit(Body is Commercial c?Settlement.Party(c,true,x?.Id):Body with {Payer=x?.Id});
+    private static Memo WithSecond(Memo x,int? id)=>x switch
+    {
+        Correspondent c=>c with {CorrespondentAccount=id},
+        CurrencyTransfer f=>f with {CorrespondentAccount=id},_=>x
+    };
+    private Task Represent(bool payer,Choice? x)
+    {
+        var c=(Commercial)Body;
+        return x==null?Toggle(payer,false):Emit(payer?c with {PayerFor=x.Id}:c with {RecipientFor=x.Id});
+    }
+    private Task Toggle(bool payer,bool enabled)
+    {
+        var c=(Commercial)Body;
+        if(payer)return Emit(c with {Payer=enabled?null:c.PayerFor,PayerFor=enabled?c.Payer:c.PayerFor});
+        return Emit(WithSecond(c with {Recipient=enabled?null:c.RecipientFor,RecipientFor=enabled?c.Recipient:c.RecipientFor,Account=null},null));
+    }
+
+    private async Task ChangeRecipient(Choice? x)
+    {
+        if(PayeeLocked || x?.Id==Body.Recipient)return;
+        var model=Body is Commercial c?Settlement.Party(c,false,x?.Id):Body with {Recipient=x?.Id};
+        var version=++epoch;
+        var revision=S.Revision;
+        int? account=null;
+        int? keep=null;
+        var chosen=bank?.Id;
+        if(x!=null && Payment!=null)
+        {
+            var filter=Filter(false) with {Manager=x.Id};
+            var rows=await Directory.Find(filter,"",null,Events.Lifetime);
+            if(version!=epoch || revision!=S.Revision || PayeeLocked)return;
+            if(rows.Length==0 && chosen!=null)
+            {
+                rows=await Directory.Find(filter with {Other=null},"",null,Events.Lifetime);
+                chosen=null;
+            }
+            if(rows.Length==1)account=rows[0].Id;
+            if(chosen!=null && rows.Length>0 && Second!=null &&
+               (await Directory.Find(Filter(true,selected:true),"",Second,Events.Lifetime)).SingleOrDefault()?.Manager==chosen)
+                keep=Second;
+        }
+        if(version==epoch && revision==S.Revision && !PayeeLocked)
+            await Emit(WithSecond(model with {Account=account},keep));
+    }
+
+    private async Task SelectAccount(bool second,Choice? x)
+    {
+        if(PayeeLocked || (second?Second:Body.Account)==x?.Id)return;
+        var version=++epoch;
+        var revision=S.Revision;
+        var model=Body;
+        if(second)
+        {
+            if(x!=null && bank==null)
+            {
+                var match=(await Directory.Find(Filter(false,true),"",x.Manager,Events.Lifetime)).SingleOrDefault();
+                if(match==null || version!=epoch || revision!=S.Revision || PayeeLocked)return;
+                bank=match;
+            }
+            correspondent=null;
+            model=WithSecond(model,x?.Id);
+        }
+        else
+        {
+            if(x!=null && model.Recipient==null)
+            {
+                var owner=(await Directory.Find(RecipientFilter,"",x.Manager,Events.Lifetime)).SingleOrDefault();
+                if(owner==null || version!=epoch || revision!=S.Revision || PayeeLocked)return;
+                model=model is Commercial c?Settlement.Party(c,false,owner.Id):model with {Recipient=owner.Id};
+            }
+            if(bank?.Id!=x?.Bank){correspondent=null;model=WithSecond(model,null);}
+            model=model with {Account=x?.Id};
+            if(x==null)bank=null;
+        }
+        await Emit(model);
+    }
+
+    private async Task SelectBank(bool second,Choice? x)
+    {
+        if(PayeeLocked || x?.Id==(second?correspondent:bank)?.Id)return;
+        var version=++epoch;
+        var revision=S.Revision;
+        var model=Body;
+        int? account=null;
+        var filter=Filter(second) with {Other=x?.Id};
+        if(x!=null && filter.Manager!=null)
+        {
+            var accounts=await Directory.Find(filter,"",null,Events.Lifetime);
+            if(version!=epoch || revision!=S.Revision || PayeeLocked)return;
+            if(accounts.Length==1)account=accounts[0].Id;
+        }
+        if(second)
+        {
+            correspondent=x;
+            model=WithSecond(model,account);
+        }
+        else
+        {
+            bank=x;
+            correspondent=null;
+            model=WithSecond(model with {Account=account},null);
+        }
+        await Emit(model);
+    }
+    /// <inheritdoc/>
+    public void Dispose()=>epoch++;
+}

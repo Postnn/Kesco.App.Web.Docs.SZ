@@ -1,0 +1,196 @@
+/* Собственная схема строк СЗ. Панель, прокрутка, подписи и плотность принадлежат редактору. */
+.sz-editor {
+    display: contents;
+    --sz-caption: calc(20 * var(--clay-font-size));
+    --sz-group: calc(9.75 * var(--clay-font-size));
+    --sz-start: calc(var(--sz-caption) + var(--clay-field-label-gap));
+    --sz-pad: max(1px, calc(var(--clay-form-row-gap) / 3));
+    --sz-rule: 1px solid var(--mud-palette-divider);
+}
+.sz-editor:has(.sz-fx) {
+    --sz-caption: calc(24 * var(--clay-font-size));
+    --sz-group: calc(10 * var(--clay-font-size));
+}
+.sz-editor ::deep .clay-document-header--stacked {
+    --clay-field-label-width:var(--sz-caption);
+}
+.sz-editor ::deep .clay-document-description {
+    max-inline-size: none;
+    padding-block-start: var(--sz-pad);
+}
+.sz-editor ::deep .sz-fields {
+    --clay-field-label-width: var(--sz-caption);
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    min-width: 0;
+    font-size: var(--clay-font-size);
+}
+.sz-editor ::deep .sz-fields .clay-field-label {
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-overflow: clip;
+    line-height: 1.35;
+    padding-top: max(0px, calc((var(--clay-control-height) - 1.35em) / 2));
+}
+.sz-editor ::deep .sz-row {
+    min-width: 0;
+    padding-block: var(--sz-pad);
+    border-block-end: var(--sz-rule);
+}
+.sz-editor ::deep .sz-row:empty { display: none; }
+.sz-editor ::deep .sz-group {
+    display: grid;
+    grid-template-columns: var(--sz-group) minmax(0, 1fr);
+    min-width: 0;
+    border-block-end: var(--sz-rule);
+}
+.sz-editor ::deep .sz-group-title {
+    align-self: stretch;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    color: var(--mud-palette-text-secondary);
+    overflow-wrap: anywhere;
+    padding-inline-end: var(--clay-field-label-gap);
+    border-inline-end: var(--sz-rule);
+}
+.sz-editor ::deep .sz-parts {
+    --clay-field-label-width: calc(var(--sz-caption) - var(--sz-group) - var(--clay-field-label-gap));
+    min-width: 0;
+    padding-inline-start: var(--clay-field-label-gap);
+}
+.sz-editor ::deep .sz-parts .sz-row:last-child { border-block-end: none; }
+.sz-editor ::deep .sz-value {
+    display: grid;
+    grid-template-columns: var(--clay-field-label-width) minmax(0, 1fr);
+    column-gap: var(--clay-field-label-gap);
+    align-items: center;
+    min-height: var(--clay-control-height);
+    color: var(--mud-palette-text-secondary);
+}
+.sz-editor ::deep .sz-value output { overflow-wrap: anywhere; color: var(--mud-palette-text-primary); }
+.sz-editor ::deep .sz-en {
+    display: block;
+    font-size: var(--clay-font-size-secondary);
+    color: var(--mud-palette-text-secondary);
+    line-height: 1.3;
+}
+.sz-editor ::deep :is(.sz-under, .sz-row > .sz-note) {
+    display: block;
+    margin-inline-start: calc(var(--clay-field-label-width) + var(--clay-field-label-gap));
+}
+.sz-editor ::deep .sz-note { color: var(--mud-palette-error); overflow-wrap: anywhere; }
+.sz-editor ::deep :is(.sz-amount,.sz-conversion,.sz-request,.sz-small,.sz-position-tools,.sz-period,.sz-rate) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--clay-field-label-gap);
+    align-items: center;
+}
+.sz-editor ::deep :is(.sz-row,.sz-group,.sz-line,.sz-position-tools,.sz-rate) > * { min-width: 0; }
+.sz-editor ::deep .sz-amount > [data-clay-field=Amount] { flex: 0 1 calc(var(--sz-start) + 10rem); }
+.sz-editor ::deep .sz-currency { flex: 0 1 12rem; }
+.sz-editor ::deep .sz-payment .clay-field-control { max-width:12rem; }
+.sz-editor ::deep .sz-small > [data-clay-field], .sz-editor ::deep .sz-request > [data-clay-field] { flex: 0 1 calc(var(--sz-start) + 16rem); }
+.sz-editor ::deep .sz-request > .clay-field { flex: 0 1 calc(var(--sz-start) + 16rem); }
+.sz-editor ::deep .sz-conversion > [data-clay-field=Mode] { flex: 0 1 calc(var(--sz-start) + 23rem); }
+.sz-editor ::deep .sz-conversion > .sz-rate > .sz-bare { inline-size: 7rem; }
+.sz-editor ::deep .sz-status .clay-field-control { max-width:28rem; }
+.sz-editor ::deep .sz-period > .clay-field { flex: 0 1 calc(var(--sz-start) + 12rem); }
+.sz-editor ::deep .sz-period summary { color: var(--mud-palette-primary); cursor: pointer; }
+.sz-editor ::deep .sz-period details[open] { flex: 1 1 20rem; }
+.sz-editor ::deep .sz-date .clay-field-control { max-width:var(--clay-date-width); }
+.sz-editor ::deep .sz-total .clay-field-control { max-width:10rem; }
+.sz-editor ::deep .sz-flag {
+    display: grid;
+    align-items: center;
+    column-gap: var(--clay-field-label-gap);
+    grid-template-columns: calc(var(--sz-start) + 1.4rem) minmax(0, 1fr);
+    min-height: var(--clay-control-height);
+}
+.sz-editor ::deep .sz-flag > .clay-checkbox {
+    display: flex;
+    flex-direction: row-reverse;
+    justify-content: flex-start;
+    gap: var(--clay-field-label-gap);
+    padding-inline-end: calc(1.4rem - var(--clay-checkbox-size, 16px));
+}
+.sz-editor ::deep .sz-flag .sz-en { grid-column: 1; text-align: end; }
+.sz-editor ::deep .sz-inline-position {
+    display: grid;
+    grid-template-columns: var(--sz-caption) minmax(0,1fr);
+    gap: var(--clay-field-label-gap);
+    align-items: center;
+}
+.sz-editor ::deep .sz-caption { color: var(--mud-palette-text-secondary); }
+.sz-editor ::deep .sz-position-tools .sz-vat { flex: 0 1 10rem; }
+.sz-editor ::deep .sz-position-tools .sz-budget { flex: 1 1 15rem; }
+.sz-editor ::deep .sz-bare .clay-field { grid-template-columns: minmax(0,1fr); }
+.sz-editor ::deep .sz-bare .clay-field-label {
+    position: absolute;
+    inline-size: 1px;
+    block-size: 1px;
+    clip-path: inset(50%);
+    white-space: nowrap;
+}
+.sz-editor ::deep .sz-contributions { min-width: 0; }
+.sz-editor ::deep .sz-line {
+    display:grid;
+    grid-template-columns: var(--sz-caption) minmax(6rem,10rem) repeat(2,minmax(0,1fr));
+    column-gap:var(--clay-field-label-gap);
+    align-items:center;
+    padding-block:var(--sz-pad);
+    border-block-end:var(--sz-rule);
+    overflow-wrap:anywhere;
+}
+.sz-editor ::deep .sz-head { font-weight:600; text-align:center; }
+.sz-editor ::deep .sz-line input[inputmode], .sz-editor ::deep .sz-line > div:nth-child(2) input { text-align:end; }
+.sz-editor ::deep .sz-purpose {
+    display:grid;
+    grid-template-columns:var(--sz-caption) minmax(0,1fr);
+    column-gap:var(--clay-field-label-gap);
+    align-items:start;
+}
+.sz-editor ::deep .sz-purpose > .clay-field { display:contents; }
+.sz-editor ::deep .sz-purpose .clay-field-control { grid-column:2; grid-row:1 / span 4; }
+.sz-editor ::deep .sz-purpose .sz-fill { display:flex; flex-wrap:wrap; gap:.3rem; justify-content:space-between; }
+.sz-editor ::deep .sz-purpose .sz-under { margin-inline-start:0; }
+.sz-editor ::deep .sz-purpose > :not(.clay-field) { grid-column:1; }
+.sz-editor ::deep .sz-purpose .mud-link { font-size:inherit; }
+/* Вторая строка остаётся у подписи. Высота поля и кнопок определяется текущей плотностью. */
+.sz-editor ::deep .sz-fx .sz-row > .sz-en { max-inline-size:var(--clay-field-label-width); }
+.sz-editor ::deep .sz-purpose .clay-field-control { align-self: start; }
+.sz-editor ::deep .sz-purpose .clay-field-label { padding-block-start:var(--sz-pad); }
+.sz-editor ::deep .sz-fields .sz-note { padding-block-start:var(--sz-pad); }
+.sz-editor ::deep .sz-fields .sz-basis .clay-field-label { text-wrap:pretty; }
+@media (max-width: 850px) {
+    .sz-editor ::deep .sz-conversion > .sz-rate { margin-inline-start:var(--sz-start); }
+    .sz-editor ::deep .sz-conversion > [data-clay-field=Mode] { flex-basis:100%; }
+    .sz-editor ::deep .sz-amount > [data-clay-field=Amount] { flex-basis:calc(var(--sz-start) + 8rem); }
+    .sz-editor ::deep .sz-currency { flex:1 1 7rem; }
+}
+@media (max-width: 600px) {
+    .sz-editor ::deep .sz-fields { --sz-start:0px; }
+    .sz-editor ::deep .sz-fields .clay-field-label { padding-top:0; }
+    .sz-editor ::deep .sz-group,.sz-editor ::deep .sz-inline-position,.sz-editor ::deep .sz-value {
+        grid-template-columns:minmax(0,1fr);
+    }
+    .sz-editor ::deep .sz-group-title {
+        border-inline-end:0;
+        font-weight:600;
+        color:var(--mud-palette-text-primary);
+        padding-block:var(--clay-form-row-gap);
+    }
+    .sz-editor ::deep .sz-parts { padding-inline-start:0; }
+    .sz-editor ::deep :is(.sz-under,.sz-row > .sz-note) { margin-inline-start:0; }
+    .sz-editor ::deep .sz-purpose { display:block; }
+    .sz-editor ::deep .sz-flag { grid-template-columns:auto minmax(0,1fr); }
+
+    .sz-editor ::deep .sz-amount > [data-clay-field=Amount], .sz-editor ::deep .sz-currency { flex:1 1 7rem; }
+    .sz-editor ::deep .sz-amount {align-items:end;}
+    .sz-editor ::deep .sz-line {grid-template-columns: minmax(0,1fr) minmax(0,1fr); row-gap:var(--clay-form-row-gap);}
+    .sz-editor ::deep .sz-line .sz-tax-name {grid-column:1/-1;font-weight:600;}
+    .sz-editor ::deep .sz-line > output {grid-column:1/-1;grid-row:3;}
+    .sz-editor ::deep .sz-line > div:last-child {grid-column:2;grid-row:2;}
+    .sz-editor ::deep .sz-line .clay-field-label {position:static;inline-size:auto;block-size:auto;clip-path:none;white-space:normal;}
+    .sz-editor ::deep .sz-head {display:none;}
+}

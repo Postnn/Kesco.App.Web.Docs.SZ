@@ -1,0 +1,4 @@
+/* При наведении подсвечивается только строка под указателем. Вне списка работает штатная клавиатурная подсветка. */
+.sz-lookup ::deep .clay-select-popup:has(.clay-select-option:hover) .clay-select-option--active:not(:hover) {
+    color: var(--mud-palette-text-primary);
+}

@@ -9,23 +9,27 @@
 @inject NavigationManager Nav
 @implements IDisposable
 
-<PageTitle>Мастер служебной записки</PageTitle>
-<main class="sz-master mx-auto pa-4">
-    <MudText Typo="Typo.h5">Новая служебная записка</MudText>
-    <MudText Typo="Typo.subtitle2" Color="Color.Primary">@Steps[step]</MudText>
-    <MudProgressLinear Value="@((step+1)*100d/Steps.Length)" Class="my-3"/>
-    @if(problem!=null){ <MudAlert Severity="Severity.Warning">@problem</MudAlert> }
-    <ClayEditorFocusScope @key="step" Label="Мастер" Ready="@(!busy)" AdvanceOnEnter="true">
+<PageTitle>@PageName</PageTitle>
+<ClayPageHeader Title="@PageName"/>
+<section class="sz-master mx-auto pa-4" aria-label="Мастер" data-step="@step">
+    @if(step>0 && step<6)
+    {
+        <div class="mb-3">
+            <div>Плательщик · @payer?.Title</div>
+            @if(step>=3){<div>Получатель · @recipient?.Title</div>}
+            @if(step>=4){<div>Валюта платежа · @currency?.Title</div>}
+            @if(step>=5){<div>Банк получателя · @bank?.Title</div>}
+        </div>
+    }
+    <ClayAlert Severity="Severity.Warning" @bind-Message="problem"/>
+    <ClayEditorFocusScope @key="step" Label="Выбор реквизитов" Ready="@(!busy)" AdvanceOnEnter="true">
         @switch(step)
         {
             case 0:
                 <Lookup Label="Плательщик" Filter='new("person",today,Payer:true)' Value="payer?.Id" Pick="@(x=>payer=x)" Locked="busy"/>
                 break;
             case 1:
-                <MudRadioGroup T="string" Value="@kind" ValueChanged="ChangeKind" Disabled="busy">
-                    <MudRadio Value="@("trade")">Оплата по договору</MudRadio>
-                    <MudRadio Value="@("tax")">Уплата налогов</MudRadio>
-                </MudRadioGroup>
+                <ClayRadioGroup TValue="string" Items="Kinds" Value="@kind" ValueChanged="ChangeKind" Options="new(){ Disabled=busy }"/>
                 break;
             case 2:
                 <Lookup Label="Получатель" Filter='new("person",today)' Value="recipient?.Id" Pick="@(x=>{recipient=x;bank=account=null;})" Locked="busy"/>
@@ -40,7 +44,7 @@
                 <Lookup Label="Счёт" Filter="Accounts" Value="account?.Id" Pick="@(x=>account=x)" Locked="busy"/>
                 break;
             case 6:
-                <MudText Typo="Typo.h6">@Title</MudText>
+                <strong>@Title</strong>
                 <p>Плательщик · @payer?.Title</p>
                 @if(!Tax){<p>Получатель · @recipient?.Title</p><p>@account?.Title · @currency?.Title</p>}
                 <p>Записка откроется для редактирования без выдачи номера.</p>
@@ -51,25 +55,26 @@
             <ClayToolbarButton Options='new(){Text="Создать счёт"}' Disabled="busy" OnClick="CreateAccount"/>
         }
     </ClayEditorFocusScope>
-    <div class="d-flex justify-end gap-2 mt-4">
+    <div class="d-flex flex-wrap justify-end gap-2 mt-4">
         @if(step>0){ <ClayToolbarButton Options='new(){Text="Назад"}' Disabled="busy" OnClick="Back"/> }
         <ClayToolbarButton Options='new(){Text=step==6?"Создать":"Далее"}' Disabled="busy" OnClick="Next"/>
     </div>
-</main>
+</section>
 @code {
-    private static readonly string[] Steps=["Плательщик","Вид платежа","Получатель","Валюта","Банк","Счёт","Проверка"];
+    private const string PageName="Новая служебная записка";
+    private static readonly ClayRadioOption<string>[] Kinds=[new("trade","Коммерческий платёж"),new("tax","Налоговый платёж")];
     private readonly CancellationTokenSource life=new();
     private readonly DateOnly today=DateOnly.FromDateTime(DateTime.Today);
     private Choice? payer,recipient,currency,bank,account;
     private string? kind,problem;
     private int step;
     private long revision;
-    private bool busy;
+    private bool busy,departing;
     private bool Tax=>kind=="tax";
     private SzFilter Accounts=>new("account",today,recipient?.Id,currency?.Id,bank?.Id);
     private int Code=>Tax?2328:SzRules.Route(account!.Currency,account.Country);
     private string Title=>Code switch {2294=>"Рублёвая оплата через банк РФ",2327=>"Рублёвая оплата через иностранный банк",2295=>"Валютная оплата",_=>"Уплата налогов"};
-    private void ChangeKind(string value){kind=value;recipient=currency=bank=account=null;}
+    private void ChangeKind(string? value){kind=value;recipient=currency=bank=account=null;}
     private void Back(){if(!busy){revision++;problem=null;step=Tax && step==6?1:Math.Max(step-1,0);}}
 
     /// <inheritdoc/>
@@ -125,7 +130,7 @@
 
     private async Task Next()
     {
-        if(busy) return;
+        if(busy || departing) return;
         revision++;
         problem=null;
         busy=true;
@@ -155,11 +160,12 @@
             if(p?.Verified!=true || !Tax && (r?.Verified!=true || a==null || a.Bank!=account!.Bank || a.Country!=account.Country))
             {problem="Данные изменились. Проверьте выбор заново.";return;}
             life.Token.ThrowIfCancellationRequested();
+            departing=true;
             var state=Launch.Offer(new(Code,actor.Id,p.Id,r?.Id,a));
             Nav.NavigateTo(Launch.Path(Code),new NavigationOptions { HistoryEntryState=state });
         }
         catch(DocumentRuleException e){problem=e.Message;}
-        catch(Exception){problem="Не удалось проверить реквизиты платежа.";}
+        catch(Exception){departing=false;problem="Не удалось проверить реквизиты платежа.";}
         finally {busy=false;}
     }
     /// <inheritdoc/>
