@@ -1,0 +1,21 @@
+@using Clayzor.Lib.Web.Controls.Assets
+@inject IConfiguration Config
+@inject Clayzor.Lib.Web.Settings.ClayDraftSettings Drafts
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="utf-8"/>
+    <base href="@($"{Request.Request.PathBase}/")"/>
+    <meta name="viewport" content="width=device-width,initial-scale=1"/>
+    <title>Служебные записки</title>
+    <ClayAssetHead Assets="PageAssets"/>
+</head>
+<body>
+    <Workspace @rendermode="new InteractiveServerRenderMode(prerender:false)"/>
+    <ClayAssetScripts Assets="PageAssets" Drafts="Drafts.Enabled"/>
+</body>
+</html>
+@code {
+    [CascadingParameter] private HttpContext Request {get;set;}=null!;
+    private ClayAssetPath PageAssets => ClayAssetPath.Resolve(Config);
+}

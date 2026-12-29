@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <AspNetCoreHostingModel>OutOfProcess</AspNetCoreHostingModel>
+    <ClaySrc Condition="'$(ClaySrc)'==''">..</ClaySrc>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Authentication.Negotiate" Version="10.*" />
+    <PackageReference Include="MudBlazor" Version="9.16.0" />
+    <ProjectReference Include="$(ClaySrc)/Clayzor.Lib.Web.DBSelect/Clayzor.Lib.Web.DBSelect.csproj" />
+    <InternalsVisibleTo Include="Clayzor.Lib.Web.Controls.Tests" />
+  </ItemGroup>
+  <Import Project="$(SolutionDir)build/StyleGuard.targets" Condition="Exists('$(SolutionDir)build/StyleGuard.targets')" />
+</Project>

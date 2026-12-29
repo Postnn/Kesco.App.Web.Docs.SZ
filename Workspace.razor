@@ -1,0 +1,13 @@
+<ClayThemeHost/>
+<MudPopoverProvider/>
+<MudDialogProvider/>
+<MudSnackbarProvider/>
+<MudLayout>
+    <MudMainContent Class="entity-form-main inventory-layout-content pa-2">
+        <ClayErrorBar/>
+        <ClayDbReconnectOverlay/>
+        <Router AppAssembly="typeof(Workspace).Assembly">
+            <Found Context="route"><RouteView RouteData="route"/></Found>
+        </Router>
+    </MudMainContent>
+</MudLayout>
