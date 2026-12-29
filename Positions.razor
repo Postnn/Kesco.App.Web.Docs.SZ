@@ -2,6 +2,8 @@
 @using MudBlazor.Extensions
 @inject IDialogService Dialogs
 @inject ISzDirectory Directory
+@inject IConfiguration Configuration
+@inject Clayzor.Lib.Web.Controls.Services.ClayFormWindowService Windows
 @if(Vat || budgetEnabled || !Rows.Rows.IsEmpty)
 {
     <section class="sz-row sz-allocation" data-section="@Section">
@@ -21,6 +23,10 @@
                         <Lookup Label="@label" FieldKey="@Section" Filter="InlineFilter" Value="@(current?.Data.Item??ScalarVat)"
                             Revision="S.Revision" Locked="Locked" Pick="InlineChoice"/>
                     </div>
+                    @if(current!=null && BudgetUrl!=null)
+                    {
+                        <ClayButton Text="Открыть статью бюджета" Icon="@Icons.Material.Outlined.OpenInNew" OnClick="@(()=>OpenBudget(current))"/>
+                    }
                     @if(current!=null && S.Editable)
                     {
                         <ClayButton Text="Изменить позицию бюджета" Icon="@Icons.Material.Outlined.Edit" Disabled="Locked" OnClick="@(()=>Edit(current))"/>
@@ -60,6 +66,10 @@
                     }
                 </Columns>
                 <RowActions Context="row">
+                    @if(!Vat && BudgetUrl!=null)
+                    {
+                        <ClayButton Text="Открыть статью бюджета" Icon="@Icons.Material.Outlined.OpenInNew" OnClick="@(()=>OpenBudget(row))"/>
+                    }
                     <ClayToolbarButton Options='new(){Text="В начало"}' Disabled="@(Locked || Rows.Rows[0].LocalId==row.LocalId)"
                         OnClick="@(()=>Move(row))"/>
                     <ClayToolbarButton Options='new(){Text="Изменить"}' Disabled="Locked" OnClick="@(()=>Edit(row))"/>
@@ -91,6 +101,22 @@
     private bool Locked=>!S.Editable || S.Busy || Events.Lifetime.IsCancellationRequested;
     private DocumentSection<Allocation> Rows=>S.Input.Sections.Get<Allocation>(Section);
     private string? message;
+    private string? BudgetUrl=>DirectoryLinks.Address(Configuration,"URI_budgetline_form");
+    private async Task OpenBudget(DocumentRow<Allocation> row)
+    {
+        if(Vat || Contract==null || S.Revoked || S.Busy || BudgetUrl is not {} address)return;
+        var owner=S;
+        var before=owner.Revision;
+        try
+        {
+            var items=await Directory.Find(InlineFilter,"",row.Data.Item,Events.Lifetime);
+            if(Events.Lifetime.IsCancellationRequested || owner!=S || before!=S.Revision || S.Revoked || !Rows.Rows.Contains(row))return;
+            if(items.Length!=1 || items[0].Id!=row.Data.Item){message="Статья бюджета недоступна.";return;}
+            var url=Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(address,"id",row.Data.Item.ToString());
+            if(!await Windows.OpenAsync(url,"docs.sz.budget",Events.Lifetime))message="Разрешите открытие окна.";
+        }
+        catch(Exception){if(owner==S && before==S.Revision && !Events.Lifetime.IsCancellationRequested)message="Статья бюджета недоступна.";}
+    }
     private bool budgetEnabled;
     private bool HasRaw=>Rows.Rows.Any(x=>S.Raw.ContainsKey(Rows.CellKey(x.LocalId,"Amount")));
     private int? ScalarVat=>Vat?S.Input.Body switch {Domestic d=>d.Vat,Correspondent c=>c.Vat,_=>null}:null;
@@ -233,9 +259,13 @@
             };
             var dialog=await Dialogs.ShowExAsync<PositionDialog>(Title,args,ClayDocumentQuestions.Options());
             using var cancel=Events.Lifetime.Register(()=>dialog.Close(DialogResult.Cancel()));
-            if(await dialog.Result is not {Canceled:false,Data:Allocation line} || Locked || S!=owner || S.Revision!=revision)return;
+            var result=await dialog.Result;
+            if(!await MemoAccess.CurrentAsync(Page,Events) || result is not {Canceled:false,Data:Allocation line} ||
+                Locked || S!=owner || S.Revision!=revision)return;
             var valid=(await Directory.Find(filter,"",line.Item,Events.Lifetime)).SingleOrDefault();
-            if(valid==null || Vat && SzRules.Included(line.Amount,valid.Fraction)!=line.Tax ||
+            if(valid==null || valid.Id!=line.Item || line.Amount<=0 || decimal.Round(line.Amount,2)!=line.Amount ||
+                Vat && SzRules.Included(line.Amount,valid.Fraction)!=line.Tax ||
+                !Vat && (Rows.Rows.IsEmpty || Rows.Rows.Length==1 && row!=null) && line.Amount!=body.Amount ||
                 Locked || S!=owner || S.Revision!=revision){message="Состав изменился. Откройте строку повторно.";return;}
             var changed=row==null?Rows.Add(line):Rows.Update(row.LocalId,line);
             if(row!=null)S.SetRaw(Rows.CellKey(row.LocalId,"Amount"),null);
@@ -254,9 +284,12 @@
 
     private async Task Remove(DocumentRow<Allocation> row)
     {
-        var before=S.Revision;
-        if(!Locked && await new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal)
-            .ConfirmAsync(Title,$"Удалить строку на сумму {row.Data.Amount:N2}?",Events.Lifetime) && !Locked && S.Revision==before)
+        var owner=S;
+        var before=owner.Revision;
+        if(Locked || !Rows.Rows.Contains(row))return;
+        var yes=await new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal)
+            .ConfirmAsync(Title,$"Удалить строку на сумму {row.Data.Amount:N2}?",Events.Lifetime);
+        if(await MemoAccess.CurrentAsync(Page,Events) && yes && !Locked && S==owner && S.Revision==before && Rows.Rows.Contains(row))
             await Apply(Rows.Remove(row.LocalId));
     }
 

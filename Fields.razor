@@ -26,6 +26,10 @@
         @if(english){<span class="sz-en">Payment date</span>}
     </div>
 
+    @if(payment!=null && ArchivedSingle && Taxes.Single?.Matches(payment)!=true)
+    {
+        <div class="sz-row sz-under" role="status">Используются сохранённые реквизиты платежа. Современная настройка ЕНП их не заменяет.</div>
+    }
     @if(payment!=null && (!Stp || S.Source.Id==0))
     {
         <div class="sz-row sz-small" data-row="tax-kind">
@@ -35,7 +39,7 @@
             {
                 <ClayToolbarButton Options='new(){Text="Единый налоговый платёж"}' OnClick="SingleTax" Disabled="@(Locked || applyingTax)"/>
             }
-            else if(S.Source.Id>0 && !S.ViewOnly)
+            else if(S.Source.HasForm && S.Source.Id>0 && !S.ViewOnly)
             {
                 <a href="@($"sz4.aspx?parentID={S.Source.Id}")" target="_blank" rel="noopener">Скопировать в новую записку</a>
             }
@@ -56,7 +60,7 @@
             {
                 <div class="sz-bare sz-currency">
                     <Lookup Label="Валюта суммы" Filter='new("currency",Day)' Revision="S.Revision" Locked="Locked" Value="m.Currency"
-                        Pick="@(x=>Set(m with {Currency=x?.Id}))"/>
+                        Pick="@(x=>ChangeCurrency(m,x?.Id))"/>
                 </div>
                 <ClayButton Icon="@Icons.Material.Outlined.FactCheck" Text="Проверить платёж" OnClick="CheckPayment"/>
             }
@@ -98,7 +102,7 @@
             {
                 <ClayToolbarButton Options='new(){Text="Пересчитать в рубли"}' OnClick="ConvertMoney"/>
             }
-            @if(equivalent!=null){<output>@equivalent</output>}
+            @if(equivalent!=null && calculated==ConversionKey){<output>@equivalent</output>}
         </div>
     }
     <PartyFields T="T" Page="Page" SingleTax="Stp" Changed="Set"/>
@@ -189,7 +193,7 @@
             {
                 <details>
                     <summary title="Справка по налоговому периоду">?</summary>
-                    @if(CultureInfo.CurrentUICulture.TwoLetterISOLanguageName=="en")
+                    @if(EnglishHelp)
                     {<span>Year.00, Quarter.01–04, Month.01–12, Decade.01–36. Example: Month.01.2026.</span>}
                     else
                     {<span>ГД.00 — год, КВ.01–04 — квартал, МС.01–12 — месяц, ДК.01–36 — декада. Пример МС.01.2026.</span>}
@@ -270,10 +274,12 @@
     [Parameter,EditorRequired] public DocumentPage<T> Page {get;set;}=null!;
     [Inject] private DocumentDefinition<T> Definition {get;set;}=null!;
     [CascadingParameter] private ClayDocumentEvents Events {get;set;}=null!;
+    [CascadingParameter(Name="SzEnglishHelp")] private bool EnglishHelp {get;set;}
     private DocumentSession<T> S=>Page.Session;
     private Memo Model=>S.Input.Body;
     private DateOnly Day=>Model.Due??S.Input.Header.Date;
-    private bool Stp=>Model is TaxPayment {TaxKind:100} tax && Taxes.Single?.Matches(tax)==true;
+    private bool ArchivedSingle=>S.Source.HasForm && S.Source.Content.Body is TaxPayment saved && SzRules.StoredSingle(saved);
+    private bool Stp=>ArchivedSingle || Model is TaxPayment {TaxKind:100} tax && Taxes.Single?.Matches(tax)==true;
     private bool Locked=>!S.Editable || S.Busy || Events.Lifetime.IsCancellationRequested;
     private string? problem;
     private bool requestAllowed;
@@ -379,19 +385,26 @@
         { Label=label,LabelPlacement=ClayLabelPlacement.Left,DraftKey=id,ReadOnly=Locked || Stp && id=="Kbk",
           Required=required,Immediate=id!="Period" };
     private DateTime? rateDate;
+    private long rateLookup;
     private async Task RateOnDate(DateTime? date)
     {
+        if(Locked || Model.Currency is not int currency || ConversionKey.Item4!=2)return;
+        var turn=++rateLookup;
+        var owner=S;
         rateDate=date;
+        await SetRate(2,null);
         var version=S.Revision;
-        if(!date.HasValue || Locked || Model.Currency is not int currency)return;
+        bool Current()=>turn==rateLookup && date==rateDate && owner==S && version==S.Revision &&
+            Model.Currency==currency && ConversionKey.Item4==2 && !Locked;
+        if(!date.HasValue || !Current())return;
         try
         {
             var rate=(await Directory.Find(new("rate",DateOnly.FromDateTime(date.Value),Currency:currency),"",currency,Events.Lifetime)).Single().Fraction;
-            if(date!=rateDate || version!=S.Revision || Locked)return;
+            if(!Current())return;
             if(rate is not >0){problem="Нет курса на выбранную дату.";return;}
-            await Conversion(2,rate);
+            await SetRate(2,rate);
         }
-        catch(Exception){if(date==rateDate && version==S.Revision && !Locked)problem="Не удалось получить курс на дату.";}
+        catch(Exception){if(Current())problem="Не удалось получить курс на дату.";}
     }
 
     private async Task TrackDate(ChangeEventArgs args)
@@ -417,6 +430,19 @@
         S.Change(S.Input with {Body=(T)value});
         return Events.Changed();
     }
+    private Task ChangeCurrency(Memo model,int? value)
+    {
+        if(model.Currency==value)return Task.CompletedTask;
+        rateLookup++;
+        rateDate=null;
+        return Set(model switch
+        {
+            Domestic d=>d with {Currency=value,Mode=null,Rate=null},
+            Correspondent c=>c with {Currency=value,Mode=null,Rate=null},
+            _=>model with {Currency=value}
+        });
+    }
+
     private Task SetAmount(decimal? amount)
     {
         if(Locked || Model is Contributions) return Task.CompletedTask;
@@ -426,6 +452,13 @@
         S.Change(S.Input with {Body=S.Input.Body with {Amount=amount},Sections=sets});
         return Events.Changed();
     }
+    private (decimal? Amount,int? Currency,DateOnly? Due,int? Mode,decimal? Rate)? calculated;
+    private (decimal?,int?,DateOnly?,int?,decimal?) ConversionKey=>Model switch
+    {
+        Domestic d=>(d.Amount,d.Currency,d.Due,d.Mode,d.Rate),
+        Correspondent c=>(c.Amount,c.Currency,c.Due,c.Mode,c.Rate),
+        _=>default
+    };
     private long conversionTicket;
     private string? equivalent;
     private async Task ConvertMoney()
@@ -443,11 +476,18 @@
             var (date,factor,rubles)=await SzRules.ConvertAsync(amount,currency,mode??-1,rate,day,Directory,Events.Lifetime);
             if(!Current())return;
             problem=null;
+            calculated=ConversionKey;
             equivalent=$"{date:dd.MM.yyyy} · {factor:N4} · {rubles:N2} ₽";
         }
         catch(Exception){if(Current())problem="Проверьте режим и наличие курса на выбранную дату.";}
     }
-    private Task Conversion(int? mode,decimal? rate)=>Set(Model is Domestic d?d with {Mode=mode,Rate=rate}:
+    private Task Conversion(int? mode,decimal? rate)
+    {
+        rateLookup++;
+        rateDate=null;
+        return SetRate(mode,rate);
+    }
+    private Task SetRate(int? mode,decimal? rate)=>Set(Model is Domestic d?d with {Mode=mode,Rate=rate}:
         ((Correspondent)Model) with {Mode=mode,Rate=rate});
     private async Task DetachInvoice(BasisRule rule,DocumentLink invoice)
     {
@@ -478,7 +518,8 @@
                     var args=new DialogParameters {[nameof(InvoiceDialog.Items)]=rows};
                     var dialog=await Dialogs.ShowExAsync<InvoiceDialog>("Снятие счёта-фактуры",args,ClayDocumentQuestions.Options());
                     using var cancel=Events.Lifetime.Register(()=>dialog.Close(DialogResult.Cancel()));
-                    if(await dialog.Result is not {Canceled:false,Data:int[] ids} || !Current())return;
+                    var result=await dialog.Result;
+                    if(!await MemoAccess.CurrentAsync(Page,Events) || result is not {Canceled:false,Data:int[] ids} || !Current())return;
                     selected=ids;
                 }
                 finally{Events.Modal?.Invoke(false);}
@@ -543,6 +584,18 @@
                     x.BasisType is 2283 or 2078 or 2145 or 2176) &&
                     (!await Confirm("Убрать только связь? В сохранённой записке сумма и строки НДС остаются для ручной сверки.") || !Current()))return;
                 if(choice?.MissingBody==true)throw new DocumentRuleException("У документа нет доступной электронной формы.");
+                if(rule.FieldId is 63 or 175 or 549 && choice==null &&
+                    data.Links.Items.SingleOrDefault(x=>x.FieldId is 676 or 186 or 551 && x.BasisType==2166) is {} prior)
+                {
+                    if(!await Confirm("Снять договор вместе с паспортом сделки?") || !Current())return;
+                    data=data with {Links=data.Links.Set(prior.FieldId!.Value)};
+                }
+                if(choice?.Kind==2166)
+                {
+                    var agreement=data.Links.Items.SingleOrDefault(x=>x.FieldId is 63 or 175 or 549);
+                    if(agreement==null || (await Directory.Find(new("passports",Day,agreement.BasisId),"",choice.Id,Events.Lifetime)).Length!=1)
+                        throw new DocumentRuleException("Паспорт не относится к выбранному договору.");
+                }
                 data=data with {Links=data.Links.Set(rule.FieldId,[..items.Distinct()])};
             }
             if(!Current())return;
@@ -559,9 +612,13 @@
         catch(Exception){if(owner==S && revision==owner.Revision && !Locked)problem="Проверьте доступность и состав основания. Изменённые строки требуют сверки.";}
     }
 
+    private long verification;
     private async Task CheckPayment()
     {
+        var running=++verification;
+        var owner=S;
         var revision=S.Revision;
+        bool Current()=>running==verification && owner==S && revision==S.Revision && !Events.Lifetime.IsCancellationRequested;
         var body=Model;
         try
         {
@@ -582,13 +639,13 @@
                 if(Settlement.Passport(from.Country,to.Country,to.Manager>0,amount,await Rate(currency),await Rate(184)) &&
                    !S.Input.Links.Items.Any(x=>x.FieldId is 676 or 186 or 551))notes.Add("Проверьте необходимость паспорта сделки.");
             }
-            if(revision==S.Revision && !Events.Lifetime.IsCancellationRequested)
+            if(Current())
             {
                 problem=notes.Count==0?null:string.Join(" ",notes);
                 if(notes.Count==0)Notices.Add("По дате и порогу валютного контроля замечаний нет.",Severity.Success);
             }
         }
-        catch(Exception){if(revision==S.Revision)problem="Не удалось проверить календарь, курс или участников.";}
+        catch(Exception){if(Current())problem="Не удалось проверить календарь, курс или участников.";}
     }
     private async Task Purpose()
     {
@@ -621,8 +678,13 @@
         var updated=SzRules.Change((Contributions)Model,row.Number,amount,registration);
         return Set(updated with {Amount=SzRules.Lines(updated,profile:Profile).Sum(x=>x.Amount)});
     }
-    private Task<bool> Confirm(string text)=>new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal)
-        .ConfirmAsync(Page.View.Title,text,Events.Lifetime);
+    private async Task<bool> Confirm(string text)
+    {
+        var owner=Page;
+        var result=await new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal)
+            .ConfirmAsync(Page.View.Title,text,Events.Lifetime);
+        return owner==Page && await MemoAccess.CurrentAsync(owner,Events) && result;
+    }
 
     private long periodVersion;
     private static string Details(Contribution[] rows)=>string.Join(", ",rows.Select(x=>
@@ -665,6 +727,7 @@
     private async Task Previous()
     {
         if(lookingUp || Locked || Model is not Contributions {Payer:int payer} current)return;
+        if(S.Raw.Count>0){problem="Завершите ввод до выбора предыдущей записки.";return;}
         var owner=S;
         var rev=owner.Revision;
         lookingUp=true;
@@ -708,6 +771,7 @@
     private async Task SingleTax()
     {
         if(applyingTax || Locked || Stp || Model is not TaxPayment tax || S.Source.Id!=0)return;
+        if(S.Raw.Count>0){problem="Завершите ввод до заполнения ЕНП.";return;}
         if(Taxes.Single is not {} cfg || cfg.Year>DateTime.Today.Year)
         {problem="Настройки ЕНП не подтверждены.";return;}
         var owner=S;

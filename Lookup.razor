@@ -10,7 +10,7 @@
 }
 <div class="sz-lookup" data-clay-field="@Path" title="@Hint" @oninput="Track">
     <ClayFieldChange WatchLookupRaw="@(Document!=null)" Changed="@(Document!=null && initial!=Value)">
-    <ClaySelect TItem="Choice" TValue="int?" @key="current" Options="options" Value="candidate"
+    <ClaySelect TItem="Choice" TValue="int?" @key="current" @ref="control" Options="options" Value="candidate"
         ValueSelector="@(x=>(int?)x.Id)" TextSelector="Display" DataSource="current"
         AdvancedSearch="@(options.AlwaysShowAdvancedSearch?Advanced:null)" ViewItem="@(card?View:null)"
         Cleared="@(()=>Accept(current,null))" ValueChanged="@(x=>InputValue(current,x))">
@@ -50,18 +50,26 @@
     private string Path=>FieldKey??Label;
     private Source source=null!;
     private int? candidate,accepted,initial;
+    private ClaySelect<Choice,int?>? control;
+    private string? replay;
     private bool applying;
+    private int resolving;
+    /// <summary>Диалог запрещает подтверждение до окончания выбора.</summary>
+    [Parameter] public EventCallback<bool> PendingChanged {get;set;}
     private bool initialized;
-    internal bool Pending {get;private set;}
+    private bool typed;
+    internal bool Pending=>typed || resolving>0 || applying;
     private async Task Track(ChangeEventArgs args)
     {
         if(Locked || life.IsCancellationRequested)return;
         var text=args.Value?.ToString()??"";
         var value=source.Resolved;
         var baseline=Value==null?"":value!=null && value.Id==Value?Display(value):null;
-        Pending=text!=baseline;
+        ++ticket;
+        typed=text!=baseline;
+        if(PendingChanged.HasDelegate)await PendingChanged.InvokeAsync(Pending);
         if(Document==null || Events==null)return;
-        Document.Raw(Path,Pending?text:null);
+        Document.Raw(Path,typed?text:null);
         await Events.Changed();
     }
     private readonly ClaySelectOptions options=new() { LabelPlacement=ClayLabelPlacement.Left };
@@ -77,13 +85,23 @@
     protected override async Task OnParametersSetAsync()
     {
         if(!initialized){initial=Value;initialized=true;}
-        var newSource=source?.Matches(Filter)!=true;
-        if(newSource || accepted!=Value)
+        if(source==null || !source.Matches(Filter))
+        {
+            source=new(Directory,Filter);
+            ticket++;
+            problem=null;
+            described=null;
+            description=null;
+            accepted=candidate=Value;
+            replay=(Document as IMemoInput)?.PendingText(Path);
+            typed=replay!=null;
+        }
+        else if(accepted!=Value)
         {
             accepted=candidate=Value;
-            Pending=false;
+            replay=(Document as IMemoInput)?.PendingText(Path);
+            typed=replay!=null;
         }
-        if(source==null || newSource) { source=new(Directory,Filter); ticket++; problem=null;described=null;description=null; }
         options.DraftKey=Document==null?null:Path;
         options.Label=Label;
         options.Placeholder=Hint??"";
@@ -106,6 +124,16 @@
         }
         catch(Exception){if(epoch==ticket)description="Карточка недоступна.";}
 
+    }
+
+    /// <inheritdoc/>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if(replay==null || !typed || control==null || Locked)return;
+        var text=replay;
+        replay=null;
+        if((Document as IMemoInput)?.PendingText(Path)==text)
+            await control.RestoreDraftTextAsync(text);
     }
 
     private string Display(Choice x)=>Project==null?x.Title:Project(x)??"";
@@ -147,6 +175,7 @@
             await Search.OpenItemAsync<Choice,int?>(url,(id,_)=>new Choice {Id=id},async (result,ct)=>
             {
                 if(!Current() || ct.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
+                if(Document!=null && Events!=null && !await MemoAccess.CurrentAsync(Document,Events))return ClaySelectReturnDecision.Stale;
                 var choice=await origin.GetByIdAsync(result.Item?.Id,ct);
                 if(!Current() || ct.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
                 if(choice==null)
@@ -181,7 +210,24 @@
 
     private async Task Accept(Source origin,int? selected)
     {
-        if(Locked || source!=origin || applying) return;
+        if(Locked || source!=origin || applying)return;
+        resolving++;
+        try
+        {
+            if(PendingChanged.HasDelegate)await PendingChanged.InvokeAsync(true);
+            if(Document is IMemoInput owner && Events!=null)
+                await owner.DuringSelectionAsync(()=>Resolve(origin,selected),Events);
+            else await Resolve(origin,selected);
+        }
+        finally
+        {
+            resolving--;
+            if(!life.IsCancellationRequested && PendingChanged.HasDelegate)await PendingChanged.InvokeAsync(Pending);
+        }
+    }
+
+    private async Task Resolve(Source origin,int? selected)
+    {
         var id=++ticket;
         var start=Revision;
         try
@@ -193,13 +239,12 @@
             try
             {
                 problem=null;
-                Pending=false;
+                typed=false;
                 Document?.Raw(Path,null);
                 if(Value!=choice?.Id)await Pick.InvokeAsync(choice);
-                if(life.IsCancellationRequested)return;
+                if(life.IsCancellationRequested || id!=ticket)return;
                 applied=choice?.Id;
                 candidate=Value;
-                if(Document!=null && Events!=null)await Events.Changed();
             }
             finally{applying=false;}
         }

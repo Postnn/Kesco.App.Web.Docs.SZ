@@ -5,19 +5,13 @@
 @inject Clayzor.Lib.Web.Controls.Services.ClayFormWindowService Windows
 @inject IConfiguration Configuration
 @using Microsoft.AspNetCore.WebUtilities
-@implements IDisposable
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
+@implements IAsyncDisposable
 
 <section class="my-2">
     <ClayToolbarButton Options='new(){Text="Обновить связанные документы"}' OnClick="Refresh" Disabled="loading"/>
     @if(problem!=null){<MudText Color="Color.Warning" role="alert">@problem</MudText>}
-    @if(S.Input.Body is Commercial && Configuration["URI_budgetline_form"] is {} location &&
-        Uri.TryCreate(location,UriKind.Absolute,out var budget) && budget.Scheme is "http" or "https")
-    {
-        @foreach(var item in S.Input.Sections.Get<Allocation>("budget").Rows)
-        {
-            <ClayToolbarButton Options='new(){Text=$"Открыть статью № {item.Data.Item}"}' OnClick="@(()=>OpenBudget(budget,item))"/>
-        }
-    }
     @if(balance!=null){<MudText Color="Color.Warning">@balance</MudText>}
     @if(documents.Length>0)
     {
@@ -75,12 +69,14 @@
 @code {
     /// <summary>Открытая форма, которую нельзя изменять при обновлении списка.</summary>
     [Parameter,EditorRequired] public DocumentPage<T> Page {get;set;}=null!;
+    [CascadingParameter] private ClayDocumentEvents Events {get;set;}=null!;
     private DocumentSession<T> S=>Page.Session;
     private int Kind=>S.Input.Body is CurrencyTransfer?2259:2066;
     private bool Eligible=>!S.Modified && !S.Blocked && !S.Busy && !S.ViewOnly && !loading && S.Source.HasForm &&
         (S.Source.Signs.Finished || S.Input.Body is Contributions) &&
         (route?.Manager is 12 or 22 || route?.Manager is 11 or 21 && documents.Length==0);
-    private SzFilter Filter(string source)=>new(source,S.Source.Content.Header.Date,S.Source.Id,S.Source.Content.Body.Currency,Other:S.Source.Type.Code,Kind:Kind);
+    private SzFilter Filter(string source)=>new SzFilter(source,S.Source.Content.Header.Date,S.Source.Id,
+        S.Source.Content.Body.Currency,Other:S.Source.Type.Code,Kind:Kind).WithConversion(S.Source.Content.Body);
     private Choice[] documents=[],materials=[];
     private Choice? route;
     private string? problem,balance;
@@ -91,7 +87,8 @@
     /// <inheritdoc/>
     protected override Task OnInitializedAsync()=>Refresh();
 
-    private async Task Refresh()
+    private async Task Refresh()=>await ReadRelated();
+    private async Task<bool> ReadRelated()
     {
         var current=++generation;
         loading=true;
@@ -101,6 +98,7 @@
         var id=S.Source.Id;
         try
         {
+            if(!await MemoAccess.CurrentAsync(Page,Events) || current!=generation || id!=S.Source.Id)return false;
             var menu=(await Directory.Find(Filter("route"),"",null,life.Token)).SingleOrDefault();
             var children=await Directory.Find(Filter("linked"),"",null,life.Token);
             var payments=children.ToList();
@@ -108,33 +106,56 @@
                 foreach(int type in new[]{2066,2259,2339}.Where(x=>x!=Kind))
                     payments.AddRange(await Directory.Find(Filter("linked") with {Kind=type},"",null,life.Token));
             var positions=S.Input.Body is Domestic?await Directory.Find(Filter("materials"),"",null,life.Token):[];
-            if(current!=generation || id!=S.Source.Id || S.Revoked)return;
+            if(current!=generation || id!=S.Source.Id || S.Revoked)return false;
             route=menu;
             documents=children;
             materials=positions;
             if(payments.Any(x=>x.Manager==2) && S.Source.Content.Body is {Amount:decimal amount,Recipient:int party})
             {
-                var difference=Settlement.Balance(amount,party,payments);
+                decimal difference;
+                try {difference=Settlement.Balance(amount,party,payments);}
+                catch(DocumentRuleException){balance="Недостаточно данных для сверки остатка.";return true;}
                 if(difference!=0)balance=$"{(difference>0?"Остаток":"Переплата")} · {Math.Abs(difference):N2}";
             }
+            return true;
         }
-        catch(Exception){if(current==generation)problem="Список связанных документов не подтверждён.";}
+        catch(Exception){if(current==generation)problem="Список связанных документов не подтверждён.";return false;}
         finally { if(current==generation)loading=false; }
     }
 
-    private async Task OpenBudget(Uri address,DocumentRow<Allocation> row)
+    private readonly string registration=Guid.NewGuid().ToString("N");
+    private DotNetObjectReference<RelatedMemo<T>>? callback;
+    private async Task Register()
     {
-        var before=S.Revision;
-        var agreement=S.Input.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 549 or 175);
-        if(agreement==null || S.Revoked || S.Busy)return;
+        if(callback!=null)return;
+        var reference=DotNetObjectReference.Create(this);
         try
         {
-            var items=await Directory.Find(new("budget",S.Input.Header.Date,agreement.BasisId),"",row.Data.Item,life.Token);
-            if(items.Length!=1 || life.IsCancellationRequested || before!=S.Revision || S.Revoked ||
-                !S.Input.Sections.Get<Allocation>("budget").Rows.Contains(row))return;
-            await Windows.OpenAsync(QueryHelpers.AddQueryString(address.ToString(),"id",row.Data.Item.ToString()),"docs.sz.budget",life.Token);
+            await JS.InvokeVoidAsync("clayFormWindow.registerRefresh",life.Token,registration,reference);
+            if(life.IsCancellationRequested)
+            {
+                await JS.InvokeVoidAsync("clayFormWindow.unregisterRefresh",registration);
+                throw new OperationCanceledException();
+            }
+            callback=reference;
         }
-        catch(Exception){if(!life.IsCancellationRequested)problem="Статья бюджета недоступна.";}
+        catch{reference.Dispose();throw;}
+    }
+
+    /// <summary>Возврат дочернего окна только перечитывает доступный список. Шапка и ввод остаются у родителя.</summary>
+    [JSInvokable]
+    public async Task<bool> RefreshFromChildAsync()
+    {
+        var owner=S;
+        if(life.IsCancellationRequested || owner.Blocked || owner.Busy || loading)return false;
+        try
+        {
+            var accepted=await ReadRelated();
+            if(life.IsCancellationRequested || owner!=S || owner.Revoked)return false;
+            await InvokeAsync(StateHasChanged);
+            return accepted;
+        }
+        catch(Exception){return false;}
     }
 
     private async Task Open(int? part,int? existing)
@@ -147,6 +168,7 @@
         loading=true;
         try
         {
+            if(!await MemoAccess.CurrentAsync(Page,Events) || start!=generation || S.Revoked)return;
             var current=await Store.ReadAsync(source.Id,life.Token);
             if(current.Content.Body is Contributions fund)
             {
@@ -155,7 +177,7 @@
             }
             else if(part!=null || !current.Signs.Finished)throw new DocumentConflictException();
             var check=(await Directory.Find(Filter("route"),"",null,life.Token)).SingleOrDefault();
-            if(!source.SameVersion(current) || check==null || check.Id!=menu.Id || check.Kind!=Kind || check.Manager!=menu.Manager)
+            if(!source.SameVersion(current) || check==null || check.Id!=menu.Id || check.Kind!=Kind || check.Manager!=menu.Manager || check.Title!=menu.Title)
                 throw new DocumentConflictException();
             if(check.Manager is 11 or 21 && (await Directory.Find(Filter("linked"),"",null,life.Token)).Length!=0)
                 throw new DocumentConflictException();
@@ -169,12 +191,32 @@
             if(existing.HasValue || check.Manager is 11 or 21)url=QueryHelpers.AddQueryString(url,"fieldId",check.Id.ToString());
             if(existing.HasValue)url=QueryHelpers.AddQueryString(url,"Id",existing.Value.ToString());
             if(part.HasValue)url=QueryHelpers.AddQueryString(url,"part",part.Value.ToString());
-            if(!await Windows.OpenAsync(url,"docs.sz.child."+Kind,life.Token))problem="Разрешите открытие окна.";
+            await Register();
+            if(life.IsCancellationRequested || start!=generation || S.Revision!=revision || S.Blocked || S.Busy || S.Modified)return;
+            if(!await Windows.OpenAsync(url,$"docs.sz.child.{Kind}.{source.Id}.{part}.{existing}",life.Token,registration))
+                problem="Разрешите открытие окна.";
         }
-        catch(Exception){if(start==generation)problem="Документ или условия перехода изменились. Обновите список.";}
+        catch(Exception ex)
+        {
+            if(start==generation && Page.AccessLost(ex))Events.Error("Документ недоступен.",ex);
+            else if(start==generation)problem="Документ или условия перехода изменились. Обновите список.";
+        }
         finally {if(start==generation)loading=false;}
     }
 
     /// <inheritdoc/>
-    public void Dispose(){generation++;life.Cancel();life.Dispose();}
+    public async ValueTask DisposeAsync()
+    {
+        generation++;
+        life.Cancel();
+        if(callback!=null)
+        {
+            try {await JS.InvokeVoidAsync("clayFormWindow.unregisterRefresh",registration);}
+            catch(JSDisconnectedException){}
+            catch(JSException){}
+            catch(OperationCanceledException){}
+            finally{callback.Dispose();}
+        }
+        life.Dispose();
+    }
 }

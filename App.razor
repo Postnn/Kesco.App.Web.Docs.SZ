@@ -12,11 +12,14 @@
     <ClayAssetHead Assets="PageAssets"/>
 </head>
 <body>
-    <Workspace @rendermode="new InteractiveServerRenderMode(prerender:false)"/>
+    <Workspace EnglishHelp="EnglishHelp" @rendermode="new InteractiveServerRenderMode(prerender:false)"/>
     <ClayAssetScripts Assets="PageAssets" Drafts="Drafts.Enabled"/>
 </body>
 </html>
 @code {
     [CascadingParameter] private HttpContext Request {get;set;}=null!;
+    private bool EnglishHelp=>Request.Request.GetTypedHeaders().AcceptLanguage?
+        .Where(x=>x.Quality is null or >0).OrderByDescending(x=>x.Quality??1)
+        .Select(x=>x.Value.ToString().Split('-')[0].ToLowerInvariant()).FirstOrDefault(x=>x is "ru" or "en")=="en";
     private ClayAssetPath PageAssets => ClayAssetPath.Resolve(Config);
 }

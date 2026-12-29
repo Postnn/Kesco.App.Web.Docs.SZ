@@ -1,13 +1,13 @@
 <MudDialog DefaultFocus="DefaultFocus.FirstChild">
     <DialogContent>
         <ClayErrorBar/>
-        <Lookup Filter="Filter" Label="@(Vat?"Ставка НДС":"Статья бюджета")" Value="item" Pick="Select"/>
+        <Lookup @ref="picker" PendingChanged="@(x=>pending=x)" Filter="Filter" Label="@(Vat?"Ставка НДС":"Статья бюджета")" Value="item" Pick="Select"/>
         <ClayNumber Options='new(){ Label="Сумма",Precision=2,Required=true,ReadOnly=!Vat && DefaultAmount!=null }'
             Value="amount" ValueChanged="@(x=>amount=x)"/>
         @if(Vat && amount>0){ <p>В том числе НДС · @SzRules.Included(amount.Value,fraction)?.ToString("N2")</p> }
     </DialogContent>
     <DialogActions>
-        <ClayDialogActions OnConfirm="Accept" ConfirmDisabled="@(item==null || amount is not >0)" OnCancel="Dialog.Cancel"/>
+        <ClayDialogActions OnConfirm="Accept" ConfirmDisabled="@(!Valid)" OnCancel="Dialog.Cancel"/>
     </DialogActions>
 </MudDialog>
 @code {
@@ -33,9 +33,13 @@
     }
     private long revision;
     private void Select(Choice? x){revision++;item=x?.Id;fraction=x?.Fraction;}
+    private Lookup? picker;
+    private bool pending;
+    private bool Valid=>!pending && picker?.Pending==false && item is >0 && amount is >0 && decimal.Round(amount.Value,2)==amount &&
+        (Vat || DefaultAmount==null || amount==DefaultAmount);
     private void Accept()
     {
-        if(item is int id && amount is >0)
+        if(Valid && item is int id && amount is >0)
             Dialog.Close(DialogResult.Ok(new Allocation(id,amount.Value,Vat?SzRules.Included(amount.Value,fraction):null)));
     }
 }

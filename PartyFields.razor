@@ -1,5 +1,6 @@
 @typeparam T where T:Memo
 @inject ISzDirectory Directory
+@inject IDialogService Dialogs
 @implements IDisposable
 
 <div class="sz-row" data-row="payer">
@@ -81,6 +82,7 @@
     </section>
 }
 @if(problem!=null){<div class="sz-note" role="alert">@problem</div>}
+@if(dateNote!=null){<div class="sz-note" role="status">@dateNote</div>}
 
 @code {
     /// <summary>Тот же владелец, что у шапки и команд документа.</summary>
@@ -100,7 +102,7 @@
     private int? Second=>Body switch { Correspondent x=>x.CorrespondentAccount,CurrencyTransfer x=>x.CorrespondentAccount,_=>null };
     private SzFilter RecipientFilter=>new("person",Day,Government:Body is Fiscal);
     private Choice? recipient,bank,correspondent,primary,secondary;
-    private string? problem;
+    private string? problem,dateNote;
     private long epoch;
     private (int?,int?,int?,int?,DateOnly)? loaded;
     private (int?,int?,int?,int?,DateOnly) Identity=>(Body.Recipient,Body.Account,Second,Payment,Day);
@@ -211,6 +213,9 @@
     {
         if(loaded==Identity)return;
         var previous=loaded;
+        var checkDate=previous.HasValue && previous.Value.Item5!=Day && !PayeeLocked;
+        if(!preserveNote)dateNote=null;
+        preserveNote=false;
         var target=Identity;
         loaded=target;
         var version=++epoch;
@@ -257,12 +262,59 @@
                 correspondent=matched;
                 if(other==null)problem=(problem==null?"":problem+" ")+"Счёт банка получателя недоступен на дату платежа. Повторите выбор.";
             }
+            if(checkDate && Current() && !PayeeLocked && problem!=null)
+            {
+                var next=Body;
+                if(first==null && Body.Account!=null)next=next with {Account=null};
+                if(secondary==null && Second!=null)next=WithSecond(next,null);
+                if(next!=Body)
+                {
+                    dateNote=problem;
+                    preserveNote=true;
+                    await Emit(next);
+                }
+            }
         }
         catch(Exception){if(Current())problem="Не удалось проверить банковские реквизиты.";}
     }
 
     private Task Emit(Memo value)=>Locked?Task.CompletedTask:Changed.InvokeAsync(value);
-    private Task ChangePayer(Choice? x)=>Emit(Body is Commercial c?Settlement.Party(c,true,x?.Id):Body with {Payer=x?.Id});
+    private bool preserveNote;
+    private async Task ChangePayer(Choice? x)
+    {
+        if(Locked || x?.Id==Body.Payer)return;
+        if(Body is Commercial c && c.Recipient!=null && x?.Id==c.Recipient && c.Payer!=null)
+        {
+            await Swap(c);
+            return;
+        }
+        await Emit(Body is Commercial company?Settlement.Party(company,true,x?.Id):Body with {Payer=x?.Id});
+    }
+    private async Task Swap(Commercial before)
+    {
+        var owner=S;
+        var rev=owner.Revision;
+        int? from=before.Payer,to=before.Recipient;
+        if(from==null || to==null || from==to)return;
+        var question=new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal);
+        var answer=await question.ConfirmAsync(Page.View.Title,
+            "Поменять плательщика и получателя местами и заново подобрать банковские реквизиты?",Events.Lifetime);
+        if(!await MemoAccess.CurrentAsync(Page,Events) || !answer || Locked || S!=owner || rev!=S.Revision)return;
+        var payer=(await Directory.Find(new("person",Day,Payer:true),"",to,Events.Lifetime)).SingleOrDefault();
+        var recipient=(await Directory.Find(RecipientFilter,"",from,Events.Lifetime)).SingleOrDefault();
+        if(Locked || S!=owner || rev!=S.Revision)return;
+        if(payer?.Verified!=true || recipient?.Verified!=true)
+        {problem="Новый плательщик или получатель не прошёл проверку.";return;}
+        var next=Settlement.Party(Settlement.Party(before,true,to),false,from);
+        int? account=null;
+        if(Payment!=null)
+        {
+            var allowed=await Directory.Find(Filter(false) with {Manager=from,Other=null},"",null,Events.Lifetime);
+            if(allowed.Length==1)account=allowed[0].Id;
+        }
+        if(!Locked && S==owner && rev==S.Revision)
+            await Emit(WithSecond(next with {Account=account},null));
+    }
     private static Memo WithSecond(Memo x,int? id)=>x switch
     {
         Correspondent c=>c with {CorrespondentAccount=id},
@@ -273,16 +325,49 @@
         var c=(Commercial)Body;
         return x==null?Toggle(payer,false):Emit(payer?c with {PayerFor=x.Id}:c with {RecipientFor=x.Id});
     }
-    private Task Toggle(bool payer,bool enabled)
+    private async Task Toggle(bool payer,bool enabled)
     {
-        var c=(Commercial)Body;
-        if(payer)return Emit(c with {Payer=enabled?null:c.PayerFor,PayerFor=enabled?c.Payer:c.PayerFor});
-        return Emit(WithSecond(c with {Recipient=enabled?null:c.RecipientFor,RecipientFor=enabled?c.Recipient:c.RecipientFor,Account=null},null));
+        if(Locked || Body is not Commercial c)return;
+        if(S.Raw.ContainsKey(payer?"Плательщик":"Получатель") || S.Raw.ContainsKey(payer?"За плательщика":"За получателя") ||
+            !payer && S.Raw.ContainsKey("RecipientInn"))
+        {
+            problem="Завершите поиск участника, прежде чем менять флаг «за».";
+            return;
+        }
+        var owner=S;
+        var rev=owner.Revision;
+        if(enabled)
+        {
+            if(payer)await Emit(c with {Payer=null,PayerFor=c.Payer});
+            else await Emit(WithSecond(c with {Recipient=null,RecipientFor=c.Recipient,Account=null},null));
+            return;
+        }
+        var original=payer?c.PayerFor:c.RecipientFor;
+        if(original==null)return;
+        try
+        {
+            var value=(await Directory.Find(new("person",Day,Payer:payer),"",original,Events.Lifetime)).SingleOrDefault();
+            if(Locked || S!=owner || rev!=S.Revision)return;
+            if(value?.Verified!=true){problem="Исходный участник недоступен на дату платежа.";return;}
+            if(payer)await Emit(c with {Payer=original,PayerFor=original});
+            else
+            {
+                var rows=Payment==null?[]:await Directory.Find(Filter(false) with {Manager=original,Other=null},"",null,Events.Lifetime);
+                if(Locked || S!=owner || rev!=S.Revision)return;
+                await Emit(WithSecond(c with {Recipient=original,RecipientFor=original,Account=rows.Length==1?rows[0].Id:null},null));
+            }
+        }
+        catch(Exception){if(!Locked && S==owner && rev==S.Revision)problem="Не удалось проверить исходного участника. Ввод сохранён.";}
     }
 
     private async Task ChangeRecipient(Choice? x)
     {
         if(PayeeLocked || x?.Id==Body.Recipient)return;
+        if(Body is Commercial current && current.Payer!=null && current.Recipient!=null && x?.Id==current.Payer)
+        {
+            await Swap(current);
+            return;
+        }
         var model=Body is Commercial c?Settlement.Party(c,false,x?.Id):Body with {Recipient=x?.Id};
         var version=++epoch;
         var revision=S.Revision;

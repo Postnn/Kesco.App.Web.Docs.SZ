@@ -6,14 +6,18 @@
     <MudMainContent Class="entity-form-main inventory-layout-content pa-2">
         <ClayErrorBar/>
         <ClayDbReconnectOverlay/>
+        <CascadingValue Name="SzEnglishHelp" Value="EnglishHelp" IsFixed="true">
         <CascadingValue Name="EntityFormActions" Value="Actions">
         <Router AppAssembly="typeof(Workspace).Assembly" OnNavigateAsync="Navigating">
             <Found Context="route"><RouteView @key="generation" RouteData="route"/></Found>
         </Router>
         </CascadingValue>
+        </CascadingValue>
     </MudMainContent>
 </MudLayout>
 @code {
+    /// <summary>Язык справки периода, указанный браузером.</summary>
+    [Parameter] public bool EnglishHelp {get;set;}
     [Inject] private NavigationManager Nav {get;set;}=null!;
     private long generation;
     private Task Navigating(Microsoft.AspNetCore.Components.Routing.NavigationContext context)

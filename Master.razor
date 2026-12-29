@@ -190,12 +190,31 @@
                 account=list.Length==1?list[0]:null;
                 if(list.Length==0) problem="Нет действующего счёта для выбранной валюты.";
             }
-            if(step==5) _=Code;
+            if(step==5)
+            {
+                _=Code;
+                var exact=Accounts with {Kind=currency?.Id==183?1:2};
+                if((await Directory.Find(exact,"",account!.Id,life.Token)).Length!=1)
+                {
+                    problem="Выберите действующий расчётный счёт нужного вида.";
+                    account=null;
+                    returnFocus=true;
+                    return;
+                }
+            }
             if(step<6){step=step==1 && Tax?6:step+1;return;}
             var actor=await Actor.VerifyAsync(life.Token);
             var p=(await Directory.Find(new("person",today,Payer:true),"",payer.Id,life.Token)).SingleOrDefault();
             var r=Tax?null:(await Directory.Find(new("person",today),"",recipient!.Id,life.Token)).SingleOrDefault();
-            var a=Tax?null:(await Directory.Find(Accounts,"",account!.Id,life.Token)).SingleOrDefault();
+            var expectedAccounts=Accounts with {Kind=currency?.Id==183?1:2};
+            var a=Tax?null:(await Directory.Find(expectedAccounts,"",account!.Id,life.Token)).SingleOrDefault();
+            if(!Tax && a==null)
+            {
+                problem="Выбранный счёт не подходит для редактора. Выберите расчётный счёт нужной валюты.";
+                step=5;
+                account=null;
+                return;
+            }
             if(p?.Verified!=true || p.Id!=payer.Id || !Tax && (r?.Verified!=true || r.Id!=recipient!.Id ||
                 a==null || a.Bank!=account!.Bank || a.Country!=account.Country || a.Manager!=r.Id ||
                 a.Currency!=currency!.Id || a.Id!=account.Id))

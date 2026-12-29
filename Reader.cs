@@ -7,7 +7,17 @@ using Microsoft.AspNetCore.WebUtilities;
 namespace Kesco.App.Web.Docs.SZ;
 
 /// <summary>Подписи платежа для статического бланка, разрешённые при запросе печати.</summary>
-public sealed record PrintedNames(Choice? Payer,Choice? Recipient,Choice? Account,Choice? Currency,Choice? PayerFor,Choice? RecipientFor);
+public sealed record PrintedNames(Choice? Payer,Choice? Recipient,Choice? Account,Choice? Currency,Choice? PayerFor,Choice? RecipientFor)
+{
+    /// <summary>Валюта фактического перечисления.</summary>
+    public Choice? Payment {get;init;}
+    /// <summary>Второе звено с собственным хранителем и номером.</summary>
+    public Choice? Intermediary {get;init;}
+    /// <summary>Читаемые подписи оснований из разрешённой выборки.</summary>
+    public IReadOnlyDictionary<int,string> Bases {get;init;}=new Dictionary<int,string>();
+    /// <summary>Статьи и ставки по паре из имени состава и кода.</summary>
+    public IReadOnlyDictionary<(string,int),string> Lines {get;init;}=new Dictionary<(string,int),string>();
+}
 
 internal sealed record TaxSettings(SinglePayment? Single);
 internal sealed record Seed(int Type,int Actor,int Payer,int? Recipient,Choice? Account);
@@ -83,10 +93,35 @@ internal sealed record Prefill(int? Source,int? Field,int? Parent,int? Person,in
     }
 }
 
+internal interface IMemoInput
+{
+    Task DuringSelectionAsync(Func<Task> action,ClayDocumentEvents events);
+    string? PendingText(string key);
+}
+
 internal sealed class MemoPage<T>(DocumentSession<T> session,IDocumentActor actor,IDocumentStore<T> store)
-    : DocumentPage<T>(session,actor,store) where T:Memo
+    : DocumentPage<T>(session,actor,store),IMemoInput where T:Memo
 {
     internal string? Hint {get;set;}
+    private int selections;
+    /// <inheritdoc/>
+    protected override bool Working=>selections!=0;
+    string? IMemoInput.PendingText(string key)=>Session.Raw.GetValueOrDefault(key);
+    async Task IMemoInput.DuringSelectionAsync(Func<Task> action,ClayDocumentEvents events)
+    {
+        selections++;
+        try
+        {
+            var task=action();
+            if(!task.IsCompleted && !events.Lifetime.IsCancellationRequested)await events.Changed();
+            await task;
+        }
+        finally
+        {
+            selections--;
+            if(!events.Lifetime.IsCancellationRequested && !Session.Revoked)await events.Changed();
+        }
+    }
     /// <inheritdoc/>
     protected override string Field(string path)=>path switch
     {
@@ -128,14 +163,20 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
             SuppressSignatures=args.TryGetValue("noSign",out var flag) && flag.ToString()!="0"
         };
         var page=new MemoPage<T>(session,actor,store){Hint=input?.Hint};
-        if(entry.Print) return page;
-
-        if(!session.Editable) return page;
+        if(entry.Print)return page;
+        if(input?.Source!=null && session.Input.Body is Fiscal)
+            throw new FormatException("Эта форма не принимает основание.");
+        if(input?.Parent!=null && session.Input.Body is not TaxPayment)
+            throw new FormatException("Копируется только налоговая записка.");
+        if(!session.Editable)
+        {
+            if(input?.Source!=null || input?.Parent!=null || input?.Person!=null)
+                page.Hint="Заполнение недоступно в режиме чтения.";
+            return page;
+        }
         var data=session.Input;
         var day=data.Header.Date;
         var memo=data.Body;
-        if(input?.Source!=null && memo is Fiscal)
-            throw new FormatException("Эта форма не принимает основание.");
         if(input?.Parent is int parent)
         {
             if(memo is not TaxPayment || entry.Id!=0) throw new FormatException("Копируется только налоговая записка.");
@@ -306,9 +347,35 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
         var person=new SzFilter("person",day);
         var payer=await Find(person,body.Payer);
         var recipient=await Find(person,body.Recipient);
-        var account=await Find(new("account",day,body.Recipient,(body as CurrencyTransfer)?.PaymentCurrency??183),body.Account);
+        var currency=(body as CurrencyTransfer)?.PaymentCurrency??183;
+        var account=await Find(new("account",day,body.Recipient,currency,Kind:currency==183?1:2),body.Account);
+        var second=body switch {Correspondent c=>c.CorrespondentAccount,CurrencyTransfer x=>x.CorrespondentAccount,_=>null};
+        var captions=new Dictionary<int,string>();
+        var basis=new List<Choice>();
+        foreach(var link in model.Links.Items.Where(x=>x.FieldId!=null && definition.Bases.Any(rule=>rule.FieldId==x.FieldId)))
+        {
+            var item=await Find(new("basis",day,link.FieldId,Other:definition.Map.Type),link.BasisId);
+            if(item==null || item.Kind!=link.BasisType)continue;
+            captions[item.Id]=item.Title;
+            basis.Add(item);
+        }
+        var contract=model.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
+        var rateDate=Settlement.VatDate(model.Header.Date,day,basis);
+        var labels=new Dictionary<(string,int),string>();
+        foreach(var set in model.Sections.Items)
+        foreach(var item in model.Sections.Get<Allocation>(set.Key).Rows.Select(x=>x.Data.Item).Distinct())
+        {
+            if(set.Key=="budget" && contract==null) continue;
+            var filter=set.Key=="budget"?new SzFilter("budget",day,contract!.BasisId):new("vat",rateDate,body.Payer,Other:body.Recipient);
+            var label=await Find(filter,item);
+            if(label!=null)labels[(set.Key,item)]=label.Title;
+        }
         var names=new PrintedNames(payer,recipient,account,await Find(new("currency",day),body.Currency),
-            await Find(person,(body as Commercial)?.PayerFor),await Find(person,(body as Commercial)?.RecipientFor));
+            await Find(person,(body as Commercial)?.PayerFor),await Find(person,(body as Commercial)?.RecipientFor))
+        {
+            Payment=await Find(new("currency",day),currency),Bases=captions,Lines=labels,
+            Intermediary=account==null?null:await Find(new("account",day,account.Bank,currency),second)
+        };
         var history=entry.Messages?await messages.ReadAsync(entry.Id,ct):[];
         return new { View=page.View,Names=names, Body=(Memo)model.Body,model.Sections,model.Links,Zone=entry.ClientZone,
             Messages=history.Select(x=>new ClayPrintedMessage(x.Отправитель,x.Получатели,x.Сообщение,x.Отправлено)).ToArray() };
