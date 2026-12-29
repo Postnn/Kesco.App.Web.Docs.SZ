@@ -624,9 +624,17 @@
         {
             if(body.Payer is not >0 || body.Recipient is not >0 || body.Currency is not >0 || body.Amount is not >0 || body.Due==null)
             {problem="Для проверки укажите стороны, сумму, валюту и дату платежа.";return;}
+            if(S.Raw.Count>0){problem="Завершите ввод перед проверкой платежа.";return;}
             var day=Day;
+            var input=owner.Input;
             var calendar=await Directory.Find(new("working",day),"",null,Events.Lifetime);
-            var notes=Settlement.Warnings(S.Input.Header.Date,day,DateTime.Now,S.Source.Signs.Finished,calendar.Single().Id==1).ToList();
+            if(!Current())return;
+            var notes=Settlement.Warnings(input.Header.Date,day,DateTime.Now,owner.Source.Signs.Finished,calendar.Single().Id==1).ToList();
+            if(body is Commercial company)
+            {
+                notes.AddRange(await BasisBalance.CompareAsync(company,input.Links,input.Header.Date,Directory,Events.Lifetime));
+                if(!Current())return;
+            }
             if(body.Payer is int payer && body.Recipient is int recipient && body.Currency is int currency && body.Amount is decimal amount)
             {
                 var from=(await Directory.Find(new("person",day),"",payer,Events.Lifetime)).Single();
@@ -642,9 +650,10 @@
             if(Current())
             {
                 problem=notes.Count==0?null:string.Join(" ",notes);
-                if(notes.Count==0)Notices.Add("По дате и порогу валютного контроля замечаний нет.",Severity.Success);
+                if(notes.Count==0)Notices.Add("По дате, основаниям и порогу валютного контроля замечаний нет.",Severity.Success);
             }
         }
+        catch(DocumentRuleException ex){if(Current())problem=ex.Message;}
         catch(Exception){if(Current())problem="Не удалось проверить календарь, курс или участников.";}
     }
     private async Task Purpose()

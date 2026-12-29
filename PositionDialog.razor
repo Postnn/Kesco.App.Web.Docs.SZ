@@ -35,11 +35,11 @@
     private void Select(Choice? x){revision++;item=x?.Id;fraction=x?.Fraction;}
     private Lookup? picker;
     private bool pending;
-    private bool Valid=>!pending && picker?.Pending==false && item is >0 && amount is >0 && decimal.Round(amount.Value,2)==amount &&
+    private bool Valid=>!pending && picker?.Pending!=true && item is >0 && amount is >0 && decimal.Round(amount.Value,2)==amount &&
         (Vat || DefaultAmount==null || amount==DefaultAmount);
     private void Accept()
     {
-        if(Valid && item is int id && amount is >0)
+        if(picker!=null && Valid && item is int id && amount is >0)
             Dialog.Close(DialogResult.Ok(new Allocation(id,amount.Value,Vat?SzRules.Included(amount.Value,fraction):null)));
     }
 }
