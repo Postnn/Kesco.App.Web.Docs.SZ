@@ -1,0 +1,97 @@
+@using Clayzor.Lib.Web.Controls.Components.Select
+@inject ISzDirectory Directory
+@implements IDisposable
+@{
+    var current=source;
+}
+<div data-clay-field="@Label">
+    <ClaySelect TItem="Choice" TValue="int?" @key="current" Options="options" Value="Value"
+        ValueSelector="@(x=>(int?)x.Id)" TextSelector="@(x=>x.Title)" DataSource="current"
+        Cleared="@(()=>Accept(current,null))" SelectedItemChanged="@(x=>x==null?Task.CompletedTask:Accept(current,x))"/>
+    @if(Latin && description!=null){<MudText Typo="Typo.caption">@description</MudText>}
+    @if(problem!=null){<MudText Color="Color.Error" role="alert">@problem</MudText>}
+</div>
+
+@code {
+    /// <summary>Ограничения источника.</summary>
+    [Parameter,EditorRequired] public SzFilter Filter {get;set;}=null!;
+    /// <summary>Подпись.</summary>
+    [Parameter] public string Label {get;set;}="";
+    /// <summary>Текущий ключ.</summary>
+    [Parameter] public int? Value {get;set;}
+    /// <summary>Заблокированное поле.</summary>
+    [Parameter] public bool Locked {get;set;}
+    /// <summary>Обязательность.</summary>
+    [Parameter] public bool Required {get;set;}=true;
+    /// <summary>Дополнительная подпись для валютного платежа.</summary>
+    [Parameter] public bool Latin {get;set;}
+    /// <summary>Ревизия владельца.</summary>
+    [Parameter] public long Revision {get;set;}
+    /// <summary>Повторно проверенный результат.</summary>
+    [Parameter] public EventCallback<Choice?> Pick {get;set;}
+    private Source source=null!;
+    private readonly ClaySelectOptions options=new() { LabelPlacement=ClayLabelPlacement.Left };
+    private long ticket;
+    private string? problem,description;
+    private int? described;
+    private readonly CancellationTokenSource life=new();
+    /// <inheritdoc/>
+    protected override async Task OnParametersSetAsync()
+    {
+        if(source?.Filter!=Filter) { source=new(Directory,Filter); ticket++; problem=null;described=null;description=null; }
+        options.Label=Label;
+        options.ReadOnly=Locked;
+        options.Required=Required;
+        if(!Latin || described==Value)return;
+        var key=described=Value;
+        var current=source;
+        var epoch=++ticket;
+        description=null;
+        if(key==null)return;
+        try
+        {
+            var item=await current.GetByIdAsync(key,life.Token);
+            if(epoch==ticket && current==source && key==Value && item!=null)
+                description=string.IsNullOrWhiteSpace(item.Latin)?"Нет наименования на латинице.":$"{item.Latin} · {item.Address}";
+        }
+        catch(Exception){if(epoch==ticket)description="Карточка недоступна.";}
+
+    }
+
+    private async Task Accept(Source origin,Choice? selected)
+    {
+        if(Locked || source!=origin) return;
+        var id=++ticket;
+        var start=Revision;
+        try
+        {
+            var choice=selected==null?null:await origin.GetByIdAsync(selected.Id,life.Token);
+            if(life.IsCancellationRequested || id!=ticket || start!=Revision || Locked) return;
+            if(selected!=null && choice==null){problem="Выбор устарел. Повторите поиск.";return;}
+            problem=null;
+            await Pick.InvokeAsync(choice);
+        }
+        catch(OperationCanceledException) when(life.IsCancellationRequested) {}
+        catch(Exception) { if(id==ticket && start==Revision) problem="Не удалось проверить выбор."; }
+    }
+
+    private sealed class Source(ISzDirectory directory,SzFilter filter):IClaySelectDataSource<Choice,int?>
+    {
+        internal SzFilter Filter=>filter;
+        public async Task<ClaySelectResult<Choice>> SearchAsync(ClaySelectSearchRequest request,CancellationToken ct)
+        {
+            var list=Choices()?.Where(x=>x.Title.Contains(request.SearchText.Trim(),StringComparison.CurrentCultureIgnoreCase)).ToArray()
+                ??await directory.Find(filter,request.SearchText,null,ct);
+            return new() { Items=list.Take(request.Limit).ToArray(),HasMore=list.Length>request.Limit };
+        }
+        private IEnumerable<Choice>? Choices()=>filter.Source is "tax-kind" or "tax-status" or "fund-status"?SzRules.Options(filter.Source):null;
+        public async Task<Choice?> GetByIdAsync(int? id,CancellationToken ct)
+        {
+            if(id==null)return null;
+            if(Choices() is {} fixedList)return fixedList.SingleOrDefault(x=>x.Id==id);
+            return (await directory.Find(filter,"",id,ct)).SingleOrDefault();
+        }
+    }
+    /// <inheritdoc/>
+    public void Dispose(){ticket++;life.Cancel();life.Dispose();}
+}

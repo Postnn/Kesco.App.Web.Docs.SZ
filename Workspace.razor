@@ -6,8 +6,22 @@
     <MudMainContent Class="entity-form-main inventory-layout-content pa-2">
         <ClayErrorBar/>
         <ClayDbReconnectOverlay/>
-        <Router AppAssembly="typeof(Workspace).Assembly">
-            <Found Context="route"><RouteView RouteData="route"/></Found>
+        <CascadingValue Name="EntityFormActions" Value="Actions">
+        <Router AppAssembly="typeof(Workspace).Assembly" OnNavigateAsync="Navigating">
+            <Found Context="route"><RouteView @key="generation" RouteData="route"/></Found>
         </Router>
+        </CascadingValue>
     </MudMainContent>
 </MudLayout>
+@code {
+    [Inject] private NavigationManager Nav {get;set;}=null!;
+    private long generation;
+    private Task Navigating(Microsoft.AspNetCore.Components.Routing.NavigationContext context)
+    {
+        // При повторном импорте одного маршрута создаётся новый владелец, при принятии ID — прежний.
+        var query=Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(Nav.ToAbsoluteUri(context.Path).Query);
+        if(new[]{"DocId","fieldId","parentID","currentperson","contractId","auto"}.Any(query.ContainsKey))generation++;
+        return Task.CompletedTask;
+    }
+    private RenderFragment Actions => @<ClayFormActions Form="@(new ClayFormHelp("SZ/"+new Uri(Nav.Uri).Segments.Last()))" />;
+}

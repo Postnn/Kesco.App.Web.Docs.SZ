@@ -1,0 +1,41 @@
+<MudDialog DefaultFocus="DefaultFocus.FirstChild">
+    <DialogContent>
+        <ClayErrorBar/>
+        <Lookup Filter="Filter" Label="@(Vat?"Ставка НДС":"Статья бюджета")" Value="item" Pick="Select"/>
+        <ClayNumber Options='new(){ Label="Сумма",Precision=2,Required=true,ReadOnly=!Vat && DefaultAmount!=null }'
+            Value="amount" ValueChanged="@(x=>amount=x)"/>
+        @if(Vat && amount>0){ <p>В том числе НДС · @SzRules.Included(amount.Value,fraction)?.ToString("N2")</p> }
+    </DialogContent>
+    <DialogActions>
+        <ClayDialogActions OnConfirm="Accept" ConfirmDisabled="@(item==null || amount is not >0)" OnCancel="Dialog.Cancel"/>
+    </DialogActions>
+</MudDialog>
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog {get;set;}=null!;
+    /// <summary>Условия выбора от родителя.</summary>
+    [Parameter] public SzFilter Filter {get;set;}=null!;
+    /// <summary>Снимок при открытии.</summary>
+    [Parameter] public Allocation? Initial {get;set;}
+    /// <summary>Сумма первой строки.</summary>
+    [Parameter] public decimal? DefaultAmount {get;set;}
+    [Inject] private ISzDirectory Directory {get;set;}=null!;
+    private bool Vat=>Filter.Source=="vat";
+    private decimal? amount,fraction;
+    private int? item;
+    /// <inheritdoc/>
+    protected override async Task OnInitializedAsync()
+    {
+        amount=Initial?.Amount??DefaultAmount;
+        if(Initial==null)return;
+        var start=revision;
+        var option=(await Directory.Find(Filter,"",Initial.Item,default)).SingleOrDefault();
+        if(start==revision)Select(option);
+    }
+    private long revision;
+    private void Select(Choice? x){revision++;item=x?.Id;fraction=x?.Fraction;}
+    private void Accept()
+    {
+        if(item is int id && amount is >0)
+            Dialog.Close(DialogResult.Ok(new Allocation(id,amount.Value,Vat?SzRules.Included(amount.Value,fraction):null)));
+    }
+}

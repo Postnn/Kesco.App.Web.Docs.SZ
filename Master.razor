@@ -1,4 +1,166 @@
 @page "/"
 @page "/master.aspx"
-<MudText Typo="Typo.h5">Новая служебная записка</MudText>
-<MudText>Выберите плательщика и способ оплаты.</MudText>
+@using Clayzor.Lib.Web.Controls.Components.Select
+@inject Clayzor.Lib.Web.Controls.Services.ClaySelectAdvancedSearchService Windows
+@inject IConfiguration Config
+@inject Launch Launch
+@inject ISzDirectory Directory
+@inject IDocumentActor Actor
+@inject NavigationManager Nav
+@implements IDisposable
+
+<main class="sz-master mx-auto pa-4">
+    <MudText Typo="Typo.h5">Новая служебная записка</MudText>
+    <MudText Typo="Typo.subtitle2" Color="Color.Primary">@Steps[step]</MudText>
+    <MudProgressLinear Value="@((step+1)*100d/Steps.Length)" Class="my-3"/>
+    @if(problem!=null){ <MudAlert Severity="Severity.Warning">@problem</MudAlert> }
+    <ClayEditorFocusScope @key="step" Label="Мастер" Ready="@(!busy)" AdvanceOnEnter="true">
+        @switch(step)
+        {
+            case 0:
+                <Lookup Label="Плательщик" Filter='new("person",today,Payer:true)' Value="payer?.Id" Pick="@(x=>payer=x)" Locked="busy"/>
+                break;
+            case 1:
+                <MudRadioGroup T="string" Value="@kind" ValueChanged="ChangeKind" Disabled="busy">
+                    <MudRadio Value="@("trade")">Оплата по договору</MudRadio>
+                    <MudRadio Value="@("tax")">Уплата налогов</MudRadio>
+                </MudRadioGroup>
+                break;
+            case 2:
+                <Lookup Label="Получатель" Filter='new("person",today)' Value="recipient?.Id" Pick="@(x=>{recipient=x;bank=account=null;})" Locked="busy"/>
+                break;
+            case 3:
+                <Lookup Label="Валюта платежа" Filter='new("currency",today)' Value="currency?.Id" Pick="@(x=>{currency=x;bank=account=null;})" Locked="busy"/>
+                break;
+            case 4:
+                <Lookup Label="Банк" Filter='new("bank",today,recipient?.Id,currency?.Id)' Value="bank?.Id" Pick="@(x=>{bank=x;account=null;})" Locked="busy"/>
+                break;
+            case 5:
+                <Lookup Label="Счёт" Filter="Accounts" Value="account?.Id" Pick="@(x=>account=x)" Locked="busy"/>
+                break;
+            case 6:
+                <MudText Typo="Typo.h6">@Title</MudText>
+                <p>Плательщик · @payer?.Title</p>
+                @if(!Tax){<p>Получатель · @recipient?.Title</p><p>@account?.Title · @currency?.Title</p>}
+                <p>Записка откроется для редактирования без выдачи номера.</p>
+                break;
+        }
+        @if(step is 4 or 5)
+        {
+            <ClayToolbarButton Options='new(){Text="Создать счёт"}' Disabled="busy" OnClick="CreateAccount"/>
+        }
+    </ClayEditorFocusScope>
+    <div class="d-flex justify-end gap-2 mt-4">
+        @if(step>0){ <ClayToolbarButton Options='new(){Text="Назад"}' Disabled="busy" OnClick="Back"/> }
+        <ClayToolbarButton Options='new(){Text=step==6?"Создать":"Далее"}' Disabled="busy" OnClick="Next"/>
+    </div>
+</main>
+@code {
+    private static readonly string[] Steps=["Плательщик","Вид платежа","Получатель","Валюта","Банк","Счёт","Проверка"];
+    private readonly CancellationTokenSource life=new();
+    private readonly DateOnly today=DateOnly.FromDateTime(DateTime.Today);
+    private Choice? payer,recipient,currency,bank,account;
+    private string? kind,problem;
+    private int step;
+    private long revision;
+    private bool busy;
+    private bool Tax=>kind=="tax";
+    private SzFilter Accounts=>new("account",today,recipient?.Id,currency?.Id,bank?.Id);
+    private int Code=>Tax?2328:SzRules.Route(account!.Currency,account.Country);
+    private string Title=>Code switch {2294=>"Рублёвая оплата через банк РФ",2327=>"Рублёвая оплата через иностранный банк",2295=>"Валютная оплата",_=>"Уплата налогов"};
+    private void ChangeKind(string value){kind=value;recipient=currency=bank=account=null;}
+    private void Back(){if(!busy){revision++;problem=null;step=Tax && step==6?1:Math.Max(step-1,0);}}
+
+    /// <inheritdoc/>
+    protected override async Task OnInitializedAsync()
+    {
+        var query=Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(Nav.Uri).Query);
+        if(!query.TryGetValue("currentperson",out var value)) return;
+        if(!int.TryParse(value,out int person) || person<=0){problem="Неверный код плательщика.";return;}
+        busy=true;
+        try {payer=(await Directory.Find(new("person",today,Payer:true),"",person,life.Token)).SingleOrDefault();}
+        catch(Exception){problem="Не удалось проверить плательщика.";}
+        finally {busy=false;}
+    }
+
+    private async Task CreateAccount()
+    {
+        if(busy || recipient==null || currency==null)return;
+        busy=true;
+        var filter=Accounts;
+        var ticket=++revision;
+        try
+        {
+            var owner=await Actor.CurrentAsync(life.Token);
+            if(!await Directory.MayCreate(recipient.Id,life.Token))
+            {problem=recipient.Verified?"Нет прав на создание счёта. Обратитесь к администратору.":"Получатель не проверен.";return;}
+            if(!Uri.TryCreate(Config["URI_store_form"],UriKind.Absolute,out var address) ||
+                address.Scheme is not ("http" or "https") || address.UserInfo!="")
+            {problem="Не настроен адрес редактора счёта.";return;}
+            var parameters=new Dictionary<string,string?>
+            {
+                ["id"]="0",["return"]="1",["StoreManager"]=recipient.Id.ToString(),
+                ["_StoreType"]=currency.Id==183?"1":"2",["_StoreResource"]=currency.Id.ToString(),
+                ["_StoreKeeper"]=bank?.Id.ToString()
+            };
+            var url=Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(address.ToString(),parameters);
+            await Windows.OpenItemAsync<Choice,int>(url,(id,_)=>new(){Id=id},async (result,ct)=>
+            {
+                if(result.Item==null || life.IsCancellationRequested || filter!=Accounts || ticket!=revision)return ClaySelectReturnDecision.Stale;
+                var selected=(await Directory.Find(filter,"",result.Item.Id,ct)).SingleOrDefault();
+                if(selected==null || selected.Country<=0 || selected.Manager!=recipient.Id || selected.Currency!=currency.Id)
+                    return ClaySelectReturnDecision.Rejected;
+                var keeper=(await Directory.Find(new("bank",today,recipient.Id,currency.Id),"",selected.Bank,ct)).SingleOrDefault();
+                if(keeper==null || owner.Id!=(await Actor.VerifyAsync(ct)).Id || life.IsCancellationRequested || filter!=Accounts || ticket!=revision)
+                    return ClaySelectReturnDecision.Stale;
+                revision++;bank=keeper;account=selected;step=5;
+                await InvokeAsync(StateHasChanged);
+                return ClaySelectReturnDecision.Accepted;
+            },life.Token);
+        }
+        catch(Exception){problem="Не удалось подтвердить результат создания счёта. Проверьте справочник.";}
+        finally {revision++;busy=false;}
+    }
+
+    private async Task Next()
+    {
+        if(busy) return;
+        revision++;
+        problem=null;
+        busy=true;
+        try
+        {
+            if(payer?.Verified!=true || step==1 && kind==null || step==2 && recipient?.Verified!=true ||
+                step==3 && currency==null || step==4 && bank==null || step==5 && account==null)
+            { problem="Выберите проверенное значение для продолжения.";return; }
+            if(step==3 && bank==null)
+            {
+                var banks=await Directory.Find(new("bank",today,recipient?.Id,currency?.Id),"",null,life.Token);
+                if(banks.Length==1)bank=banks[0];
+                if(banks.Length==0)problem="Нет банков с действующими счетами.";
+            }
+            if(step==4 && account==null)
+            {
+                var list=await Directory.Find(Accounts,"",null,life.Token);
+                account=list.Length==1?list[0]:null;
+                if(list.Length==0) problem="Нет действующего счёта для выбранной валюты.";
+            }
+            if(step==5) _=Code;
+            if(step<6){step=step==1 && Tax?6:step+1;return;}
+            var actor=await Actor.VerifyAsync(life.Token);
+            var p=(await Directory.Find(new("person",today,Payer:true),"",payer.Id,life.Token)).SingleOrDefault();
+            var r=Tax?null:(await Directory.Find(new("person",today),"",recipient!.Id,life.Token)).SingleOrDefault();
+            var a=Tax?null:(await Directory.Find(Accounts,"",account!.Id,life.Token)).SingleOrDefault();
+            if(p?.Verified!=true || !Tax && (r?.Verified!=true || a==null || a.Bank!=account!.Bank || a.Country!=account.Country))
+            {problem="Данные изменились. Проверьте выбор заново.";return;}
+            life.Token.ThrowIfCancellationRequested();
+            var state=Launch.Offer(new(Code,actor.Id,p.Id,r?.Id,a));
+            Nav.NavigateTo(Launch.Path(Code),new NavigationOptions { HistoryEntryState=state });
+        }
+        catch(DocumentRuleException e){problem=e.Message;}
+        catch(Exception){problem="Не удалось проверить реквизиты платежа.";}
+        finally {busy=false;}
+    }
+    /// <inheritdoc/>
+    public void Dispose(){ life.Cancel();life.Dispose(); }
+}

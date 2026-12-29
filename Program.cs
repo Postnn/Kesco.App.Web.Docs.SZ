@@ -1,3 +1,4 @@
+using Clayzor.Lib.Entities.Documents.SZ;
 using Clayzor.Lib.DALC;
 using Clayzor.Lib.Entities.Documents;
 using Clayzor.Lib.Entities.MedicalTests;
@@ -59,11 +60,51 @@ di.AddScoped(s => new DocumentSources(s.GetRequiredKeyedService<DbManager>("DS_d
     s.GetRequiredService<IDocumentActor>()));
 di.AddScoped<IDocumentMessages,SqlDocumentMessages>();
 
+di.AddScoped<ISzDirectory>(s=>new SzDirectory(s.GetRequiredService<DocumentSources>(),
+    config.GetConnectionString("DS_errors") is {Length:>0} requests
+        ? new DbManager(requests,s.GetRequiredService<ISqlErrorHandler>(),impersonationIdentityResolver:()=>ClaySqlWindowsIdentity.ResolveAsync(s))
+        : null));
+di.AddScoped<Launch>();
+var stp=config.GetSection("STP");
+var single=int.TryParse(stp["Year"],out var year) && int.TryParse(stp["RecipientId"],out var recipient)
+    && int.TryParse(stp["RecipientRSId"],out var account)
+    ? new SinglePayment(year,recipient,account,stp["KBK"]??"",stp["Purpose"]??"") : null;
+var years=config.GetSection("SZ:Periods");
+int ReadYear(string key)=>int.TryParse(years[key],out var value)?value:0;
+var profile=years.Exists()?new Generations(ReadYear("Date11"),ReadYear("Date12"),ReadYear("Date14"),ReadYear("Date17")):Generations.Legacy;
+di.AddSingleton(profile);
+di.AddScoped(s=>SzDefinitions.Register(single,profile,s.GetRequiredService<ISzDirectory>()));
+Register<Domestic>(2294);
+Register<Correspondent>(2327);
+Register<CurrencyTransfer>(2295);
+Register<TaxPayment>(2328);
+Register<Contributions>(2329);
+void Register<T>(int code) where T:Memo
+{
+    di.AddScoped(s=>s.GetRequiredService<DocumentRegistry>().Get<T>(code));
+    di.AddScoped<IDocumentStore<T>>(s=>SzStore.Create(s.GetRequiredService<DocumentSources>(),s.GetRequiredService<DocumentDefinition<T>>()));
+    di.AddScoped<Reader<T>>();
+}
+
 var app=builder.Build();
 app.UseClayStaticFiles();
 app.UseAuthentication();
 app.UseAuthorization();
 app.UseAntiforgery();
 if (drafts.Enabled) DraftKeyEndpoint.Map(app);
+app.UseDocumentPrint<PrintMemo>(["/sz1.aspx","/sz2.aspx","/sz3.aspx","/sz4.aspx","/sz5.aspx"], async (http,entry,kind) =>
+{
+    var provider=http.RequestServices;
+    Task<object> Read<T>() where T:Memo => provider.GetRequiredService<Reader<T>>().Print(entry,http.RequestAborted);
+    return await (http.Request.Path.Value?.ToLowerInvariant() switch
+    {
+        "/sz1.aspx"=>Read<Domestic>(),
+        "/sz2.aspx"=>Read<Correspondent>(),
+        "/sz3.aspx"=>Read<CurrencyTransfer>(),
+        "/sz4.aspx"=>Read<TaxPayment>(),
+        "/sz5.aspx"=>Read<Contributions>(),
+        _=>throw new FormatException("Не выбран вид служебной записки.")
+    });
+});
 app.MapRazorComponents<App>().AddInteractiveServerRenderMode();
 app.Run();

@@ -1,0 +1,175 @@
+@typeparam T where T:Memo
+@using MudBlazor.Extensions
+@inject IDialogService Dialogs
+@inject ISzDirectory Directory
+<ClayDocumentSection TRow="DocumentRow<Allocation>" Id="@("sz-"+Section)" Title="@Title" Rows="Rows.Rows"
+    ReadOnly="@(!S.Editable)" AddDisabled="Locked" OrderBy="Sort" OnAdd="@(()=>Edit(null))">
+    <ColumnDefs>
+        <ClayColumnDef ColumnId="1" SqlName="Item" DisplayName="@(Vat?"Ставка НДС":"Статья бюджета")"/>
+        <ClayColumnDef ColumnId="2" SqlName="Amount" DisplayName="Сумма"/>
+        @if(Vat){<ClayColumnDef ColumnId="3" SqlName="Tax" DisplayName="В том числе НДС"/>}
+    </ColumnDefs>
+    <Columns>
+        <ClayColumn TEntity="DocumentRow<Allocation>" ColumnId="1" TextSelector="@(row=>row.Data.Item.ToString())"/>
+        <ClayColumn TEntity="DocumentRow<Allocation>" ColumnId="2">
+            <CellTemplate Context="cell">
+                @{
+                    var row=cell.Item;
+                    var path=Rows.CellKey(row.LocalId,"Amount");
+                    var baseline=row.Data.Amount.ToString("0.00");
+                }
+                <div data-clay-field="@path" @key="row.LocalId">
+                    <ClayTextBox Options='new(){ReadOnly=Locked || !Vat && Rows.Rows.Length==1 && !S.Raw.ContainsKey(path),Required=true,DraftKey=path}'
+                        Value="@S.Raw.GetValueOrDefault(path,baseline)" ValueChanged="@(x=>Amount(row,path,x))"/>
+                    @if(S.Raw.ContainsKey(path)){<span role="alert">Проверьте сумму строки</span>}
+                </div>
+            </CellTemplate>
+        </ClayColumn>
+        @if(Vat)
+        {
+            <ClayColumn TEntity="DocumentRow<Allocation>" ColumnId="3" TextSelector='@(row=>row.Data.Tax?.ToString("N2")??"Без НДС")'/>
+        }
+    </Columns>
+    <RowActions Context="row">
+        <ClayToolbarButton Options='new(){Text="В начало"}' Disabled="@(Locked || Rows.Rows[0].LocalId==row.LocalId)"
+            OnClick="@(()=>Move(row))"/>
+        <ClayToolbarButton Options='new(){Text="Изменить"}' Disabled="Locked" OnClick="@(()=>Edit(row))"/>
+        <ClayToolbarButton Options='new(){Text="Удалить"}' Disabled="Locked" OnClick="@(()=>Remove(row))"/>
+    </RowActions>
+    <Summary>
+        <strong>Итого @Rows.Rows.Sum(x=>x.Data.Amount).ToString("N2")</strong>
+        @if(Vat){<span> · НДС @Rows.Rows.Sum(x=>x.Data.Tax)?.ToString("N2")</span>}
+        @if(message!=null){<MudText Color="Color.Warning" role="alert">@message</MudText>}
+    </Summary>
+</ClayDocumentSection>
+@code {
+    /// <summary>Редактор родителя.</summary>
+    [Parameter,EditorRequired] public DocumentPage<T> Page {get;set;}=null!;
+    /// <summary>Ключ набора.</summary>
+    [Parameter,EditorRequired] public string Section {get;set;}="";
+    [CascadingParameter] private ClayDocumentEvents Events {get;set;}=null!;
+    private DocumentSession<T> S=>Page.Session;
+    private bool Vat=>Section=="vat";
+    private string Title=>Vat?"Разбивка НДС":"Распределение по бюджету";
+    private bool Locked=>!S.Editable || S.Busy || Events.Lifetime.IsCancellationRequested;
+    private DocumentSection<Allocation> Rows=>S.Input.Sections.Get<Allocation>(Section);
+    private string? message;
+    private static readonly Dictionary<string,Func<DocumentRow<Allocation>,IComparable?>> Sort=new()
+        { ["Item"]=r=>r.Data.Item,["Amount"]=r=>r.Data.Amount,["Tax"]=r=>r.Data.Tax };
+
+    private Task<DateOnly> VatDay()=>SzStore.DateForVat(S.Input,async link=>
+        (await Directory.Find(new("basis",S.Input.Header.Date,link.FieldId,Other:S.Source.Type.Code),"",link.BasisId,Events.Lifetime)).Single());
+
+    private async Task Amount(DocumentRow<Allocation> row,string path,string? text)
+    {
+        if(Locked || !Vat && Rows.Rows.Length==1 && !S.Raw.ContainsKey(path))return;
+        S.SetRaw(path,text??"");
+        if(!decimal.TryParse(text?.Replace(',','.'),NumberStyles.AllowDecimalPoint,CultureInfo.InvariantCulture,out var amount)
+           || amount<=0 || decimal.Round(amount,2)!=amount)
+        {
+            await Events.Changed();
+            return;
+        }
+        var revision=S.Revision;
+        var owner=S;
+        var line=row.Data with {Amount=amount};
+        try
+        {
+            if(Vat)
+            {
+                var date=await VatDay();
+                var body=S.Input.Body;
+                var rate=(await Directory.Find(new("vat",date,body.Payer,Other:body.Recipient),"",line.Item,Events.Lifetime)).SingleOrDefault();
+                if(Locked || S!=owner || S.Revision!=revision)return;
+                if(rate==null){message="Ставка недоступна на дату платежа.";await Events.Changed();return;}
+                line=line with {Tax=SzRules.Included(amount,rate.Fraction)};
+            }
+            else if(Rows.Rows.Length==1 && amount!=S.Input.Body.Amount)
+            {
+                message="Сумма единственной статьи должна совпадать с платежом.";
+                await Events.Changed();
+                return;
+            }
+        }
+        catch(Exception ex)
+        {
+            if(!Locked && S==owner && S.Revision==revision)
+            {
+                Events.Error("Не удалось проверить строку. Ввод сохранён.",ex);
+                await Events.Changed();
+            }
+            return;
+        }
+        S.SetRaw(path,null);
+        await Apply(Rows.Update(row.LocalId,line));
+    }
+
+    private async Task Edit(DocumentRow<Allocation>? row)
+    {
+        if(Locked)return;
+        var owner=S;
+        long revision=S.Revision;
+        var body=S.Input.Body;
+        var contract=S.Input.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
+        if(body.Payer==null || body.Amount is not >0){message="Сначала выберите плательщика и укажите сумму.";return;}
+        if(!Vat && contract==null){message="Для выбора статьи нужен договор.";return;}
+        var date=body.Due??DateOnly.FromDateTime(DateTime.Today);
+        try { if(Vat)date=await VatDay(); }
+        catch(Exception){message="Не удалось проверить даты оснований.";return;}
+        if(S!=owner || revision!=S.Revision || Locked)return;
+        var filter=Vat?new SzFilter("vat",date,body.Payer,Other:body.Recipient):new SzFilter("budget",date,contract!.BasisId);
+        Events.Modal?.Invoke(true);
+        try
+        {
+            var args=new DialogParameters
+            {
+                [nameof(PositionDialog.Filter)]=filter,
+                [nameof(PositionDialog.Initial)]=row?.Data,
+                [nameof(PositionDialog.DefaultAmount)]=Rows.Rows.IsEmpty?body.Amount:null
+            };
+            var dialog=await Dialogs.ShowExAsync<PositionDialog>(Title,args,ClayDocumentQuestions.Options());
+            using var cancel=Events.Lifetime.Register(()=>dialog.Close(DialogResult.Cancel()));
+            if(await dialog.Result is not {Canceled:false,Data:Allocation line} || Locked || S!=owner || S.Revision!=revision)return;
+            var valid=(await Directory.Find(filter,"",line.Item,Events.Lifetime)).SingleOrDefault();
+            if(valid==null || Vat && SzRules.Included(line.Amount,valid.Fraction)!=line.Tax ||
+                Locked || S!=owner || S.Revision!=revision){message="Состав изменился. Откройте строку повторно.";return;}
+            var changed=row==null?Rows.Add(line):Rows.Update(row.LocalId,line);
+            if(row!=null)S.SetRaw(Rows.CellKey(row.LocalId,"Amount"),null);
+            await Apply(changed);
+        }
+        catch(Exception ex) when(!Events.Lifetime.IsCancellationRequested){ Events.Error("Не удалось принять строку.",ex); }
+        finally { Events.Modal?.Invoke(false); }
+    }
+
+    private Task Move(DocumentRow<Allocation> row)
+    {
+        if(Locked || !Rows.Rows.Contains(row))return Task.CompletedTask;
+        S.Change(S.Input with { Sections=S.Input.Sections.With(Rows.MoveAfter(row.LocalId,Guid.Empty)) });
+        return Events.Changed();
+    }
+
+    private async Task Remove(DocumentRow<Allocation> row)
+    {
+        var before=S.Revision;
+        if(!Locked && await new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal)
+            .ConfirmAsync(Title,$"Удалить строку на сумму {row.Data.Amount:N2}?",Events.Lifetime) && !Locked && S.Revision==before)
+            await Apply(Rows.Remove(row.LocalId));
+    }
+
+    private Task Apply(DocumentSection<Allocation> next)
+    {
+        message=null;
+        Memo body=S.Input.Body;
+        if(Vat)
+        {
+            var rate=next.Rows.Length==1?next.Rows[0].Data.Item:(int?)null;
+            var amount=next.Rows.IsEmpty?body.Amount:next.Rows.Sum(x=>x.Data.Amount);
+            body=body is Domestic d?d with { Vat=rate,Amount=amount }:((Correspondent)body) with {Vat=rate,Amount=amount};
+        }
+        var sets=S.Input.Sections.With(next);
+        if(body.Amount!=S.Input.Body.Amount || !Vat && next.Rows.Length==1)
+            sets=Settlement.WithTotal(sets,body.Amount);
+        S.Change(S.Input with { Body=(T)body,Sections=sets });
+        return Events.Changed();
+    }
+}

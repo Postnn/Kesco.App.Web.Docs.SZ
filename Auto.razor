@@ -1,0 +1,39 @@
+@page "/autosz.ashx"
+@inject NavigationManager Nav
+@inject ISzDirectory Directory
+@inject DocumentRegistry Registry
+@implements IDisposable
+@if(error!=null){<MudAlert Severity="Severity.Warning">@error</MudAlert>}
+else {<MudProgressLinear Indeterminate="true"/>}
+@code {
+    private readonly CancellationTokenSource life=new();
+    private string? error;
+    /// <inheritdoc/>
+    protected override async Task OnInitializedAsync()
+    {
+        var uri=new Uri(Nav.Uri);
+        var query=Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(uri.Query);
+        if(!int.TryParse(query.GetValueOrDefault("contractId"),out int contract) || contract<=0 ||
+            !int.TryParse(query.GetValueOrDefault("docId"),out int source) || source<=0 || query.ContainsKey("Id"))
+        {error="Укажите договор и основание.";return;}
+        try
+        {
+            var day=DateOnly.FromDateTime(DateTime.Today);
+            var agreement=(await Directory.Find(new("basis",day,175,Other:2295),"",contract,life.Token)).SingleOrDefault();
+            if(agreement==null)throw new FormatException();
+            var code=SzRules.AutoRoute(agreement.Currency,agreement.Country);
+            var fields=code switch {2294=>Registry.Get<Domestic>(code).Bases,2327=>Registry.Get<Correspondent>(code).Bases,
+                _=>Registry.Get<CurrencyTransfer>(code).Bases};
+            var matches=new List<int>();
+            foreach(var field in fields)
+                if((await Directory.Find(new("basis",day,field.FieldId,Other:code),"",source,life.Token)).Length==1)
+                    matches.Add(field.FieldId);
+            if(matches.Count!=1)throw new FormatException();
+            if(!life.IsCancellationRequested && Nav.Uri==uri.AbsoluteUri)
+                Nav.NavigateTo($"{Launch.Path(code)}?auto=1&docId={source}&contractId={contract}&fieldId={matches[0]}",replace:true);
+        }
+        catch(Exception){error="Не удалось проверить договор, страну исполнителя и единственное поле основания.";}
+    }
+    /// <inheritdoc/>
+    public void Dispose(){life.Cancel();life.Dispose();}
+}

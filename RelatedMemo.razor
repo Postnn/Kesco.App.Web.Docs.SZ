@@ -1,0 +1,180 @@
+@inject Generations Profile
+@typeparam T where T:Memo
+@inject ISzDirectory Directory
+@inject IDocumentStore<T> Store
+@inject Clayzor.Lib.Web.Controls.Services.ClayFormWindowService Windows
+@inject IConfiguration Configuration
+@using Microsoft.AspNetCore.WebUtilities
+@implements IDisposable
+
+<section class="my-2">
+    <ClayToolbarButton Options='new(){Text="Обновить связанные документы"}' OnClick="Refresh" Disabled="loading"/>
+    @if(problem!=null){<MudText Color="Color.Warning" role="alert">@problem</MudText>}
+    @if(S.Input.Body is Commercial && Configuration["URI_budgetline_form"] is {} location &&
+        Uri.TryCreate(location,UriKind.Absolute,out var budget) && budget.Scheme is "http" or "https")
+    {
+        @foreach(var item in S.Input.Sections.Get<Allocation>("budget").Rows)
+        {
+            <ClayToolbarButton Options='new(){Text=$"Открыть статью № {item.Data.Item}"}' OnClick="@(()=>OpenBudget(budget,item))"/>
+        }
+    }
+    @if(balance!=null){<MudText Color="Color.Warning">@balance</MudText>}
+    @if(documents.Length>0)
+    {
+        <ClayDocumentSection TRow="Choice" Id="sz-children" Title="@(Kind==2259?"Переводы SWIFT":"Платёжные поручения")"
+            Rows="documents" ReadOnly="true">
+            <ColumnDefs>
+                <ClayColumnDef ColumnId="1" SqlName="Title" DisplayName="Номер"/>
+                <ClayColumnDef ColumnId="2" SqlName="Stamp" DisplayName="Дата"/>
+                <ClayColumnDef ColumnId="3" SqlName="Amount" DisplayName="Сумма"/>
+                <ClayColumnDef ColumnId="4" SqlName="Manager" DisplayName="Состояние"/>
+            </ColumnDefs>
+            <Columns>
+                <ClayColumn TEntity="Choice" ColumnId="1" TextSelector="@(x=>x.Title)"/>
+                <ClayColumn TEntity="Choice" ColumnId="2" TextSelector='@(x=>x.Stamp?.ToString("dd.MM.yyyy")??"")'/>
+                <ClayColumn TEntity="Choice" ColumnId="3" TextSelector='@(x=>x.Amount?.ToString("N2")??"")'/>
+                <ClayColumn TEntity="Choice" ColumnId="4" TextSelector='@(x=>x.Manager==2?"Завершено":x.Manager==1?"Подписано":"Не подписано")'/>
+            </Columns>
+        </ClayDocumentSection>
+    }
+    @if(materials.Length>0)
+    {
+        <ClayDocumentSection TRow="Choice" Id="sz-materials" Title="Заявки МТР" Rows="materials" ReadOnly="true">
+            <ColumnDefs>
+                <ClayColumnDef ColumnId="1" SqlName="Manager" DisplayName="Заявка"/>
+                <ClayColumnDef ColumnId="2" SqlName="Title" DisplayName="Наименование, характеристики и цель"/>
+                <ClayColumnDef ColumnId="3" SqlName="Amount" DisplayName="Количество"/>
+            </ColumnDefs>
+            <Columns>
+                <ClayColumn TEntity="Choice" ColumnId="1" TextSelector="@(x=>x.Manager.ToString())"/>
+                <ClayColumn TEntity="Choice" ColumnId="2" TextSelector="@(x=>x.Title)"/>
+                <ClayColumn TEntity="Choice" ColumnId="3" TextSelector='@(x=>x.Amount?.ToString()??"")'/>
+            </Columns>
+        </ClayDocumentSection>
+    }
+    @if(route!=null && Eligible)
+    {
+        @if(S.Input.Body is Contributions fund)
+        {
+            @foreach(var line in SzRules.Payable(fund,Profile).Where(x=>!string.IsNullOrWhiteSpace(Configuration[$"SZ:KBK{x.Part+1}"])))
+            {
+                <ClayToolbarButton Options='new(){Text=$"Поручение · {line.Caption} · {line.Amount:N2}"}' OnClick="@(()=>Open(line.Part,null))"/>
+            }
+        }
+        else
+        {
+            <ClayToolbarButton Options='new(){Text=Kind==2259?"Создать SWIFT":"Создать поручение"}' OnClick="@(()=>Open(null,null))"/>
+            @if(route.Manager is 12 or 22)
+            {
+                <Lookup Label="Связать существующий документ" Filter='Filter("candidates")' Required="false" Revision="S.Revision"
+                    Pick="@(x=>x==null?Task.CompletedTask:Open(null,x.Id))"/>
+            }
+        }
+    }
+</section>
+@code {
+    /// <summary>Открытая форма, которую нельзя изменять при обновлении списка.</summary>
+    [Parameter,EditorRequired] public DocumentPage<T> Page {get;set;}=null!;
+    private DocumentSession<T> S=>Page.Session;
+    private int Kind=>S.Input.Body is CurrencyTransfer?2259:2066;
+    private bool Eligible=>!S.Modified && !S.Blocked && !S.Busy && !S.ViewOnly && !loading && S.Source.HasForm &&
+        (S.Source.Signs.Finished || S.Input.Body is Contributions) &&
+        (route?.Manager is 12 or 22 || route?.Manager is 11 or 21 && documents.Length==0);
+    private SzFilter Filter(string source)=>new(source,S.Source.Content.Header.Date,S.Source.Id,S.Source.Content.Body.Currency,Other:S.Source.Type.Code,Kind:Kind);
+    private Choice[] documents=[],materials=[];
+    private Choice? route;
+    private string? problem,balance;
+    private bool loading;
+    private readonly CancellationTokenSource life=new();
+    private long generation;
+
+    /// <inheritdoc/>
+    protected override Task OnInitializedAsync()=>Refresh();
+
+    private async Task Refresh()
+    {
+        var current=++generation;
+        loading=true;
+        problem=balance=null;
+        route=null;
+        materials=documents=[];
+        var id=S.Source.Id;
+        try
+        {
+            var menu=(await Directory.Find(Filter("route"),"",null,life.Token)).SingleOrDefault();
+            var children=await Directory.Find(Filter("linked"),"",null,life.Token);
+            var payments=children.ToList();
+            if(S.Source.Content.Body is Commercial)
+                foreach(int type in new[]{2066,2259,2339}.Where(x=>x!=Kind))
+                    payments.AddRange(await Directory.Find(Filter("linked") with {Kind=type},"",null,life.Token));
+            var positions=S.Input.Body is Domestic?await Directory.Find(Filter("materials"),"",null,life.Token):[];
+            if(current!=generation || id!=S.Source.Id || S.Revoked)return;
+            route=menu;
+            documents=children;
+            materials=positions;
+            if(payments.Any(x=>x.Manager==2) && S.Source.Content.Body is {Amount:decimal amount,Recipient:int party})
+            {
+                var difference=Settlement.Balance(amount,party,payments);
+                if(difference!=0)balance=$"{(difference>0?"Остаток":"Переплата")} · {Math.Abs(difference):N2}";
+            }
+        }
+        catch(Exception){if(current==generation)problem="Список связанных документов не подтверждён.";}
+        finally { if(current==generation)loading=false; }
+    }
+
+    private async Task OpenBudget(Uri address,DocumentRow<Allocation> row)
+    {
+        var before=S.Revision;
+        var agreement=S.Input.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 549 or 175);
+        if(agreement==null || S.Revoked || S.Busy)return;
+        try
+        {
+            var items=await Directory.Find(new("budget",S.Input.Header.Date,agreement.BasisId),"",row.Data.Item,life.Token);
+            if(items.Length!=1 || life.IsCancellationRequested || before!=S.Revision || S.Revoked ||
+                !S.Input.Sections.Get<Allocation>("budget").Rows.Contains(row))return;
+            await Windows.OpenAsync(QueryHelpers.AddQueryString(address.ToString(),"id",row.Data.Item.ToString()),"docs.sz.budget",life.Token);
+        }
+        catch(Exception){if(!life.IsCancellationRequested)problem="Статья бюджета недоступна.";}
+    }
+
+    private async Task Open(int? part,int? existing)
+    {
+        if(!Eligible || route==null || part<0)return;
+        var source=S.Source;
+        var revision=S.Revision;
+        var start=++generation;
+        var menu=route;
+        loading=true;
+        try
+        {
+            var current=await Store.ReadAsync(source.Id,life.Token);
+            if(current.Content.Body is Contributions fund)
+            {
+                if(part==null || existing!=null || string.IsNullOrWhiteSpace(Configuration[$"SZ:KBK{part+1}"]) ||
+                   !SzRules.Payable(fund,Profile).Any(x=>x.Part==part))throw new DocumentConflictException();
+            }
+            else if(part!=null || !current.Signs.Finished)throw new DocumentConflictException();
+            var check=(await Directory.Find(Filter("route"),"",null,life.Token)).SingleOrDefault();
+            if(!source.SameVersion(current) || check==null || check.Id!=menu.Id || check.Kind!=Kind || check.Manager!=menu.Manager)
+                throw new DocumentConflictException();
+            if(check.Manager is 11 or 21 && (await Directory.Find(Filter("linked"),"",null,life.Token)).Length!=0)
+                throw new DocumentConflictException();
+            if(existing.HasValue && (check.Manager is not (12 or 22) ||
+                (await Directory.Find(Filter("candidates"),"",existing,life.Token)).Length!=1))throw new DocumentConflictException();
+            if(!Uri.TryCreate(check.Title,UriKind.Absolute,out var address) || address.Scheme is not ("http" or "https") ||
+                address.UserInfo!="" || QueryHelpers.ParseQuery(address.Query).Keys.Any(x=>new[]{"DocId","fieldId","id","part"}.Contains(x,StringComparer.OrdinalIgnoreCase)))
+                throw new FormatException("Не подтверждён адрес получателя.");
+            if(start!=generation || S.Revision!=revision || S.Blocked || S.Busy || S.Modified)return;
+            var url=QueryHelpers.AddQueryString(address.ToString(),"docid",source.Id.ToString());
+            if(existing.HasValue || check.Manager is 11 or 21)url=QueryHelpers.AddQueryString(url,"fieldId",check.Id.ToString());
+            if(existing.HasValue)url=QueryHelpers.AddQueryString(url,"Id",existing.Value.ToString());
+            if(part.HasValue)url=QueryHelpers.AddQueryString(url,"part",part.Value.ToString());
+            if(!await Windows.OpenAsync(url,"docs.sz.child."+Kind,life.Token))problem="Разрешите открытие окна.";
+        }
+        catch(Exception){if(start==generation)problem="Документ или условия перехода изменились. Обновите список.";}
+        finally {if(start==generation)loading=false;}
+    }
+
+    /// <inheritdoc/>
+    public void Dispose(){generation++;life.Cancel();life.Dispose();}
+}

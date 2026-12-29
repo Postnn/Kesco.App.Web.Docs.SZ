@@ -1,0 +1,56 @@
+@inject Generations Profile
+@inject IConfiguration Configuration
+<ClayDocumentPrint View="View" ClientZone="Zone" Messages="Messages">
+    <ChildContent>
+        <h2>Платёж от @Body.Due?.ToString("dd.MM.yyyy")</h2>
+        <p>Плательщик · @Name(Names.Payer)</p>
+        <p>Получатель · @Name(Names.Recipient)</p>
+        <p>Счёт · @Name(Names.Account)</p>
+        <p>Сумма @Body.Amount?.ToString("N2") @Name(Names.Currency)</p>
+        @if(Body is Commercial c)
+        {
+            @if(c.PayerFor!=null && c.PayerFor!=c.Payer){<p>Платит за · @Name(Names.PayerFor)</p>}
+            @if(c.RecipientFor!=null && c.RecipientFor!=c.Recipient){<p>Получает за · @Name(Names.RecipientFor)</p>}
+            @foreach(var link in Links.Items){ <p>Основание № @link.BasisId</p> }
+        }
+        @if(Body is Correspondent bank){ <p>Счёт банка № @bank.CorrespondentAccount</p> }
+        @if(Body is CurrencyTransfer fx){ <p>Валюта платежа @fx.PaymentCurrency · Корреспондент № @fx.CorrespondentAccount</p> }
+        @if(Body is Fiscal tax){ <p>Статус @tax.Status · Период @tax.Period · ОКАТО @tax.Okato · ОКТМО @tax.Oktmo</p> }
+        @if(Body is TaxPayment payment){ <p>КБК @payment.Kbk · Вид налога @payment.TaxKind</p> }
+        @if(Body is Contributions fund)
+        {
+            @if(fund.Distributed!=null){<p>Распределяемая сумма @fund.Distributed</p>}
+            @foreach(var row in SzRules.Lines(fund,profile:Profile))
+            {
+                <p>@row.Caption · @row.Registration · @row.Amount
+                @if(row.Amount!=null && row.Part>=0){<span> @Configuration[$"SZ:KBK{row.Part+1}"]</span>}</p>
+            }
+        }
+        <p class="preserve">@Body.Purpose</p>
+    </ChildContent>
+    <Sections>
+        @foreach(var set in Sections.Items)
+        {
+            <h3>@(set.Key=="vat"?"НДС":"Бюджет")</h3>
+            @foreach(var row in Sections.Get<Allocation>(set.Key).Rows){ <p>№ @row.Data.Item · @row.Data.Amount · @row.Data.Tax</p> }
+        }
+    </Sections>
+</ClayDocumentPrint>
+@code {
+    /// <summary>Доступные подписи реквизитов.</summary>
+    [Parameter] public PrintedNames Names {get;set;}=null!;
+    private string Name(Choice? item)=>item==null?"Сведения недоступны":
+        Body is CurrencyTransfer && !string.IsNullOrEmpty(item.Latin)?$"{item.Latin} {item.Address}":item.Title;
+    /// <summary>Сохранённая версия.</summary>
+    [Parameter] public ClayDocumentView View {get;set;}=null!;
+    /// <summary>Реквизиты.</summary>
+    [Parameter] public Memo Body {get;set;}=null!;
+    /// <summary>Позиции.</summary>
+    [Parameter] public DocumentSections Sections {get;set;}=null!;
+    /// <summary>Основания.</summary>
+    [Parameter] public DocumentLinks Links {get;set;}=null!;
+    /// <summary>Зона клиента.</summary>
+    [Parameter] public TimeZoneInfo? Zone {get;set;}
+    /// <summary>Переписка по запросу.</summary>
+    [Parameter] public ClayPrintedMessage[] Messages {get;set;}=[];
+}

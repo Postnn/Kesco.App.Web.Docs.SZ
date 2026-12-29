@@ -1,0 +1,86 @@
+@typeparam T where T:Memo
+@implements IDisposable
+@inject NavigationManager Nav
+@inject Reader<T> Loader
+
+@if (error!=null)
+{
+    <MudAlert Severity="Severity.Error">@error</MudAlert>
+}
+else if (ready)
+{
+    <CascadingValue Name="@nameof(ClayDocumentDraftOwner)" Value="@(ParentOwner??owner)" IsFixed="true">
+    <ClayDocumentEditor TPage="DocumentPage<T>" Options="options" LoadAsync="Read">
+        <Body Context="page"><Fields T="T" Page="page"/></Body>
+        <Sections Context="page">
+            @foreach(var set in page.Session.Input.Sections.Items)
+            {
+                <Positions T="T" Page="page" Section="@set.Key" @key="set.Key"/>
+            }
+        </Sections>
+        <Related Context="page">
+            @if(page.Session.Source.HasForm)
+            {
+                <RelatedMemo T="T" Page="page" @key="page"/>
+            }
+        </Related>
+    </ClayDocumentEditor>
+    </CascadingValue>
+}
+
+@code {
+    /// <summary>Уникальный маршрут и область формы.</summary>
+    [Parameter] public string Form {get;set;}="";
+    /// <summary>Название при открытии.</summary>
+    [Parameter] public string Caption {get;set;}="";
+    private ClayDocumentEditorOptions options=new();
+    private Prefill? input;
+    private Seed? seed;
+    private string? target;
+    [CascadingParameter(Name=nameof(ClayDocumentDraftOwner))] private ClayDocumentDraftOwner? ParentOwner {get;set;}
+    private readonly ClayDocumentDraftOwner owner=new();
+    private bool ready;
+    private string? error;
+
+    /// <inheritdoc/>
+    protected override void OnInitialized()
+    {
+        options=new() { FormKey="docs.sz."+Form,Title=Caption,HeaderLabelPlacement=ClayLabelPlacement.Left };
+        try
+        {
+            var parsed=Prefill.Parse(new(Nav.Uri));
+            input=parsed.Input;
+            target=parsed.Address;
+            seed=Loader.Take(Nav.HistoryEntryState);
+            if(parsed.Address==Nav.Uri)ready=true;
+            else
+            {
+                Nav.LocationChanged+=Canonical;
+                Nav.NavigateTo(parsed.Address,replace:true);
+            }
+        }
+        catch(FormatException ex) { error=ex.Message; }
+    }
+
+    private void Canonical(object? sender,LocationChangedEventArgs args)
+    {
+        Nav.LocationChanged-=Canonical;
+        if(args.Location!=target){input=null;seed=null;}
+        ready=true;
+        _=InvokeAsync(StateHasChanged);
+    }
+    /// <inheritdoc/>
+    public void Dispose()=>Nav.LocationChanged-=Canonical;
+
+    private async Task<DocumentPage<T>> Read(DocumentEntry entry,CancellationToken ct)
+    {
+        var address=Nav.Uri;
+        if(address!=target) { input=null;seed=null; }
+        var page=await Loader.Open(entry,input,new(address),ct,seed);
+        ct.ThrowIfCancellationRequested();
+        if(Nav.Uri!=address) throw new OperationCanceledException();
+        input=null;
+        seed=null;
+        return page;
+    }
+}
