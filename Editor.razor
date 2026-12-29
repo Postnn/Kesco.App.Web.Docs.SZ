@@ -14,7 +14,11 @@ else if (ready)
     <div class="sz-editor">
     <CascadingValue Name="@nameof(ClayDocumentDraftOwner)" Value="@(ParentOwner??owner)" IsFixed="true">
     <ClayDocumentEditor TPage="DocumentPage<T>" Options="options" LoadAsync="Read">
-        <Body Context="page"><Fields T="T" Page="page"/></Body>
+        <Body Context="page">
+            <CascadingValue TValue="IClayDocumentPage" Value="page" @key="page" IsFixed="true">
+                <Fields T="T" Page="page"/>
+            </CascadingValue>
+        </Body>
         <Related Context="page">
             @if(page.Session.Source.HasForm)
             {

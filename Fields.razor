@@ -16,6 +16,10 @@
     var english=fx!=null;
 }
 <section class="sz-fields @(english?"sz-fx":"")" data-type="@Definition.Map.Type">
+    @if(Page is MemoPage<T> {Hint:{ } hint})
+    {
+        <ClayAlert Severity="Severity.Warning" Message="@hint"/>
+    }
     <div class="sz-row sz-date" data-clay-field="Due" data-row="due" @oninput="TrackDate">
         <ClayDatePicker Options='new(){Label="Дата оплаты",LabelPlacement=ClayLabelPlacement.Left,Required=true,ReadOnly=Locked,DraftKey="Due"}'
             Value="m.Due?.ToDateTime(TimeOnly.MinValue)" ValueChanged="ChangeDate"/>
@@ -74,7 +78,7 @@
             <div data-clay-field="Mode">
                 <ClayDropDownList TItem="Choice" TValue="int?" Items="modes" Value="mode"
                     Options='new(){Label="Валюта платежа",Required=true,ReadOnly=Locked,LabelPlacement=ClayLabelPlacement.Left,DraftKey="Mode"}'
-                    ValueSelector="@(x=>(int?)x.Id)" TextSelector="@(x=>x.Title)" ValueChanged="@(x=>Conversion(x,rate))"/>
+                    ValueSelector="@(x=>(int?)x.Id)" TextSelector="@(x=>x.Title)" ValueChanged="@(x=>Conversion(x,(x==2)==(mode==2)?rate:null))"/>
             </div>
             <div class="sz-rate">
                 <span>@(mode==2?"=":"+")</span>
@@ -135,6 +139,10 @@
                         Locked="Locked" Revision="S.Revision" Filter='new("basis",Day,rule.FieldId,Other:Definition.Map.Type)'
                         Value="@(rule.Multiple?null:selected.FirstOrDefault()?.BasisId)" Pick="@(x=>Link(rule,x,null))"/>
                     @if(english){<span class="sz-en">@(contract?"Contract":passport?"Deal registration certificate":"Ground documents (bill, invoice, contract appendix etc.)")</span>}
+                    @if(contract && selected.Length==1 && !Locked)
+                    {
+                        <div class="sz-under"><MudLink OnClick="LastDescription">Взять описание из предыдущей записки</MudLink></div>
+                    }
                     @if(contract && selected.Length==0)
                     {
                         <div class="sz-under"><strong>@(S.Input.Links.Items.Any(x=>x.BasisType is 2078 or 2145)?"оплата":"предоплата") не по договору</strong></div>
@@ -152,7 +160,8 @@
                                 }
                                 else
                                 {
-                                    <span>@($"№ {item.BasisId}")</span>
+                                    <span>@(knownBases.TryGetValue(item.BasisId,out var bill) && !string.IsNullOrWhiteSpace(bill.Title)
+                                        ?bill.Title:$"№ {item.BasisId}")</span>
                                     @if(!Locked)
                                     {<ClayButton Icon="@Icons.Material.Filled.Close" Text="@($"Убрать основание № {item.BasisId}")" OnClick="@(()=>Link(rule,null,item.BasisId))"/>}
                                 }
@@ -248,6 +257,10 @@
         </div>
     }
     @if(commercial!=null && !english){<Positions T="T" Page="Page" Section="budget"/>}
+    @foreach(var warning in basisNotes)
+    {
+        <MudText Color="Color.Warning" role="status">@warning</MudText>
+    }
     @if(problem!=null){<MudText Color="Color.Error" role="alert">@problem</MudText>}
     @foreach(var issue in S.Issues.Where(x=>!x.Blocks).DistinctBy(x=>x.Message))
     {<MudText Color="Color.Warning">@issue.Message</MudText>}
@@ -268,6 +281,72 @@
     protected override async Task OnInitializedAsync()
     {
         if(Model is Commercial)requestAllowed=await Directory.MayRequest(Events.Lifetime);
+    }
+
+    private readonly Dictionary<int,Choice> knownBases=[];
+    private string[] basisNotes=[];
+    private long noteGeneration;
+    private (DocumentLinks,DateOnly)? lastRead;
+    /// <inheritdoc/>
+    protected override async Task OnParametersSetAsync()
+    {
+        if(Model is not Commercial || S.Revoked || lastRead==(S.Input.Links,Day))return;
+        var owner=S;
+        var day=Day;
+        var links=owner.Input.Links;
+        lastRead=(links,day);
+        var step=++noteGeneration;
+        bool Current()=>step==noteGeneration && !Events.Lifetime.IsCancellationRequested && S==owner && !owner.Revoked;
+        knownBases.Clear();
+        basisNotes=[];
+        var found=new Dictionary<int,Choice>();
+        try
+        {
+            Choice? contract=null;
+            foreach(var item in links.Items.Where(x=>x.FieldId is 63 or 175 or 549 or 74 or 550 or 176))
+            {
+                if(!Current())return;
+                var loaded=await Directory.Find(new("basis",day,item.FieldId,Other:Definition.Map.Type),"",item.BasisId,Events.Lifetime);
+                if(loaded.Length!=1 || loaded[0].Kind!=item.BasisType)throw new DocumentConflictException();
+                var doc=loaded[0];
+                if(item.FieldId is 63 or 175 or 549)contract=doc;
+                else found[item.BasisId]=doc;
+            }
+            if(!Current())return;
+            foreach(var row in found)knownBases[row.Key]=row.Value;
+            basisNotes=[..Agreements.Warnings(contract,found.Values)];
+        }
+        catch(Exception){if(Current()){basisNotes=["Не все основания доступны для проверки."];lastRead=null;}}
+    }
+
+    private async Task LastDescription()
+    {
+        if(Locked || Model is not Commercial party)return;
+        var owner=S;
+        var rev=owner.Revision;
+        var link=owner.Input.Links.Items.SingleOrDefault(x=>x.FieldId is 63 or 175 or 549);
+        if(link==null)return;
+        bool Current()=>owner==S && owner.Revision==rev && !Locked;
+        try
+        {
+            var filter=new SzFilter("prior",Day,link.BasisId,Other:Definition.Map.Type,Kind:link.FieldId);
+            var prior=(await Directory.Find(filter,"",owner.Source.Id,Events.Lifetime)).SingleOrDefault();
+            if(prior==null || prior.Id==owner.Source.Id)
+                throw new DocumentRuleException("Нет другой доступной записки этого типа по договору.");
+            var doc=await Store.ReadAsync(prior.Id,Events.Lifetime);
+            doc.Require(Definition.Map.Type,prior.Id,owner.Source.Actor);
+            if(!doc.HasForm || doc.Content.Body.Payer!=party.Payer || doc.Content.Body.Recipient!=party.Recipient ||
+                doc.Content.Header.Description=="" || !doc.Content.Links.Items.Any(x=>x.FieldId==link.FieldId && x.BasisId==link.BasisId))
+                throw new DocumentRuleException("Нет описания для указанных сторон и договора.");
+            if(!Current() || !await Confirm("Заменить описание в архиве? "+doc.Content.Header.Description) || !Current())return;
+            if(!doc.SameVersion(await Store.ReadAsync(prior.Id,Events.Lifetime)))throw new DocumentConflictException();
+            if(!Current())return;
+            var input=owner.Input;
+            owner.Change(input with {Header=input.Header with {Description=doc.Content.Header.Description}});
+            await Events.Changed();
+        }
+        catch(DocumentRuleException ex){if(Current())problem=ex.Message;}
+        catch(Exception){if(Current())problem="Не удалось проверить предыдущую записку.";}
     }
 
     private async Task ShowRequest(int id,Uri address)
@@ -347,6 +426,7 @@
         S.Change(S.Input with {Body=S.Input.Body with {Amount=amount},Sections=sets});
         return Events.Changed();
     }
+    private long conversionTicket;
     private string? equivalent;
     private async Task ConvertMoney()
     {
@@ -355,15 +435,17 @@
         var mode=Model is Domestic d?d.Mode:((Correspondent)Model).Mode;
         var rate=Model is Domestic local?local.Rate:((Correspondent)Model).Rate;
         var revision=S.Revision;
-        var date=mode==1?day.AddDays(-1):day;
+        var owner=S;
+        var step=++conversionTicket;
+        bool Current()=>step==conversionTicket && owner==S && revision==S.Revision && !Events.Lifetime.IsCancellationRequested;
         try
         {
-            var factor=mode==2?rate:(await Directory.Find(new("rate",date,Currency:currency),"",currency,Events.Lifetime)).SingleOrDefault()?.Fraction;
-            if(revision!=S.Revision || Events.Lifetime.IsCancellationRequested)return;
-            var rubles=SzRules.Rubles(amount,currency,mode??-1,rate,day,_=>factor);
+            var (date,factor,rubles)=await SzRules.ConvertAsync(amount,currency,mode??-1,rate,day,Directory,Events.Lifetime);
+            if(!Current())return;
+            problem=null;
             equivalent=$"{date:dd.MM.yyyy} · {factor:N4} · {rubles:N2} ₽";
         }
-        catch(Exception){if(revision==S.Revision)problem="Проверьте режим и наличие курса на выбранную дату.";}
+        catch(Exception){if(Current())problem="Проверьте режим и наличие курса на выбранную дату.";}
     }
     private Task Conversion(int? mode,decimal? rate)=>Set(Model is Domestic d?d with {Mode=mode,Rate=rate}:
         ((Correspondent)Model) with {Mode=mode,Rate=rate});
@@ -460,11 +542,14 @@
                 if(remove is int saved && data.Links.Items.Any(x=>x.FieldId==rule.FieldId && x.BasisId==saved &&
                     x.BasisType is 2283 or 2078 or 2145 or 2176) &&
                     (!await Confirm("Убрать только связь? В сохранённой записке сумма и строки НДС остаются для ручной сверки.") || !Current()))return;
-                if(choice!=null && rule.FieldId is 63 or 175 or 549 && Model is Commercial commercial)
-                    SzRules.RequireAgreement(commercial,Day,choice);
+                if(choice?.MissingBody==true)throw new DocumentRuleException("У документа нет доступной электронной формы.");
                 data=data with {Links=data.Links.Set(rule.FieldId,[..items.Distinct()])};
             }
-            if(owner!=S || revision!=S.Revision || Locked)return;
+            if(!Current())return;
+            if(choice!=null && (rule.FieldId is 63 or 175 or 549 || choice.Kind is 2324 or 2078 or 2283))
+                data=await Agreements.CompleteAsync(data,Definition,Directory,choice,
+                    text=>Current()?Confirm(text):Task.FromResult(false),Events.Lifetime);
+            if(!Current())return;
             S.Change(data);
             equivalent=null;
             problem=null;

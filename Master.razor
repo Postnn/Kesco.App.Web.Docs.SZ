@@ -1,4 +1,6 @@
 @page "/"
+@using Microsoft.JSInterop
+@inject IJSRuntime JS
 @page "/master.aspx"
 @using Clayzor.Lib.Web.Controls.Components.Select
 @inject Clayzor.Lib.Web.Controls.Services.ClaySelectAdvancedSearchService Windows
@@ -26,22 +28,24 @@
         @switch(step)
         {
             case 0:
-                <Lookup Label="Плательщик" Filter='new("person",today,Payer:true)' Value="payer?.Id" Pick="@(x=>payer=x)" Locked="busy"/>
+                <Lookup @ref="active" Label="Плательщик" Filter='new("person",today,Payer:true)' Value="payer?.Id" Pick="@(x=>payer=x)" Locked="busy"/>
                 break;
             case 1:
-                <ClayRadioGroup TValue="string" Items="Kinds" Value="@kind" ValueChanged="ChangeKind" Options="new(){ Disabled=busy }"/>
+                <div @onkeydown="KindKey">
+                    <ClayRadioGroup TValue="string" Items="Kinds" Value="@kind" ValueChanged="ChangeKind" Options="new(){ Disabled=busy }"/>
+                </div>
                 break;
             case 2:
-                <Lookup Label="Получатель" Filter='new("person",today)' Value="recipient?.Id" Pick="@(x=>{recipient=x;bank=account=null;})" Locked="busy"/>
+                <Lookup @ref="active" Label="Получатель" Filter='new("person",today)' Value="recipient?.Id" Pick="@(x=>{recipient=x;bank=account=null;})" Locked="busy"/>
                 break;
             case 3:
-                <Lookup Label="Валюта платежа" Filter='new("currency",today)' Value="currency?.Id" Pick="@(x=>{currency=x;bank=account=null;})" Locked="busy"/>
+                <Lookup @ref="active" Label="Валюта платежа" Filter='new("currency",today)' Value="currency?.Id" Pick="@(x=>{currency=x;bank=account=null;})" Locked="busy"/>
                 break;
             case 4:
-                <Lookup Label="Банк" Filter='new("bank",today,recipient?.Id,currency?.Id)' Value="bank?.Id" Pick="@(x=>{bank=x;account=null;})" Locked="busy"/>
+                <Lookup @ref="active" Label="Банк" Filter='new("bank",today,recipient?.Id,currency?.Id)' Value="bank?.Id" Pick="@(x=>{bank=x;account=null;})" Locked="busy"/>
                 break;
             case 5:
-                <Lookup Label="Счёт" Filter="Accounts" Value="account?.Id" Pick="@(x=>account=x)" Locked="busy"/>
+                <Lookup @ref="active" Label="Счёт" Filter="Accounts" Value="account?.Id" Pick="@(x=>account=x)" Locked="busy"/>
                 break;
             case 6:
                 <strong>@Title</strong>
@@ -57,7 +61,10 @@
     </ClayEditorFocusScope>
     <div class="d-flex flex-wrap justify-end gap-2 mt-4">
         @if(step>0){ <ClayToolbarButton Options='new(){Text="Назад"}' Disabled="busy" OnClick="Back"/> }
-        <ClayToolbarButton Options='new(){Text=step==6?"Создать":"Далее"}' Disabled="busy" OnClick="Next"/>
+        @{var expected=step;}
+        <span class="sz-forward" @key="expected">
+            <ClayToolbarButton Options='new(){Text=step==6?"Создать":"Далее"}' Disabled="busy" OnClick="@(()=>Next(expected))"/>
+        </span>
     </div>
 </section>
 @code {
@@ -67,7 +74,31 @@
     private readonly DateOnly today=DateOnly.FromDateTime(DateTime.Today);
     private Choice? payer,recipient,currency,bank,account;
     private string? kind,problem;
+    private Lookup? active;
     private int step;
+    private int focusedStep=-1;
+    private bool returnFocus;
+    private Task KindKey(KeyboardEventArgs args)=>args.Key=="Enter" && !args.Repeat && !args.AltKey &&
+        !args.CtrlKey && !args.ShiftKey && !args.MetaKey?Next(1):Task.CompletedTask;
+    /// <inheritdoc/>
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if(busy || departing || life.IsCancellationRequested || step==focusedStep && !returnFocus)return;
+        var request=returnFocus;
+        returnFocus=false;
+        focusedStep=step;
+        var target=step switch
+        {
+            1=>".clay-radio-group input"+(kind==null?"":":checked"),
+            6=>".sz-forward button",
+            _ when request=>".sz-lookup input:not([type=hidden])",
+            _=>null
+        };
+        if(target==null)return;
+        try {await JS.InvokeAsync<bool>("clayGridInline.focusFirst",life.Token,$".sz-master[data-step='{step}'] {target}");}
+        catch(JSDisconnectedException){}
+        catch(OperationCanceledException) when(life.IsCancellationRequested){}
+    }
     private long revision;
     private bool busy,departing;
     private bool Tax=>kind=="tax";
@@ -82,9 +113,15 @@
     {
         var query=Microsoft.AspNetCore.WebUtilities.QueryHelpers.ParseQuery(new Uri(Nav.Uri).Query);
         if(!query.TryGetValue("currentperson",out var value)) return;
-        if(!int.TryParse(value,out int person) || person<=0){problem="Неверный код плательщика.";return;}
+        if(value.Count!=1 || !int.TryParse(value,out int person) || person<=0){problem="Неверный код плательщика.";return;}
         busy=true;
-        try {payer=(await Directory.Find(new("person",today,Payer:true),"",person,life.Token)).SingleOrDefault();}
+        try
+        {
+            var candidate=(await Directory.Find(new("person",today,Payer:true),"",person,life.Token)).SingleOrDefault();
+            if(candidate==null)problem="Плательщик недоступен на текущую дату или не найден. Выберите другого.";
+            else if(!candidate.Verified)problem="Плательщик не проверен. Выберите проверенное лицо.";
+            else payer=candidate;
+        }
         catch(Exception){problem="Не удалось проверить плательщика.";}
         finally {busy=false;}
     }
@@ -117,7 +154,7 @@
                 if(selected==null || selected.Country<=0 || selected.Manager!=recipient.Id || selected.Currency!=currency.Id)
                     return ClaySelectReturnDecision.Rejected;
                 var keeper=(await Directory.Find(new("bank",today,recipient.Id,currency.Id),"",selected.Bank,ct)).SingleOrDefault();
-                if(keeper==null || owner.Id!=(await Actor.VerifyAsync(ct)).Id || life.IsCancellationRequested || filter!=Accounts || ticket!=revision)
+                if(keeper==null || !await Directory.MayCreate(recipient.Id,ct) || owner.Id!=(await Actor.VerifyAsync(ct)).Id || life.IsCancellationRequested || filter!=Accounts || ticket!=revision)
                     return ClaySelectReturnDecision.Stale;
                 revision++;bank=keeper;account=selected;step=5;
                 await InvokeAsync(StateHasChanged);
@@ -128,17 +165,19 @@
         finally {revision++;busy=false;}
     }
 
-    private async Task Next()
+    private async Task Next(int expected)
     {
-        if(busy || departing) return;
+        if(busy || departing || step!=expected) return;
         revision++;
         problem=null;
         busy=true;
         try
         {
+            if((step is 0 or 2 or 3 or 4 or 5) && active?.Pending==true)
+            {problem="Подтвердите выбранное значение.";returnFocus=true;return;}
             if(payer?.Verified!=true || step==1 && kind==null || step==2 && recipient?.Verified!=true ||
                 step==3 && currency==null || step==4 && bank==null || step==5 && account==null)
-            { problem="Выберите проверенное значение для продолжения.";return; }
+            { problem="Выберите проверенное значение для продолжения.";returnFocus=true;return; }
             if(step==3 && bank==null)
             {
                 var banks=await Directory.Find(new("bank",today,recipient?.Id,currency?.Id),"",null,life.Token);
@@ -157,7 +196,9 @@
             var p=(await Directory.Find(new("person",today,Payer:true),"",payer.Id,life.Token)).SingleOrDefault();
             var r=Tax?null:(await Directory.Find(new("person",today),"",recipient!.Id,life.Token)).SingleOrDefault();
             var a=Tax?null:(await Directory.Find(Accounts,"",account!.Id,life.Token)).SingleOrDefault();
-            if(p?.Verified!=true || !Tax && (r?.Verified!=true || a==null || a.Bank!=account!.Bank || a.Country!=account.Country))
+            if(p?.Verified!=true || p.Id!=payer.Id || !Tax && (r?.Verified!=true || r.Id!=recipient!.Id ||
+                a==null || a.Bank!=account!.Bank || a.Country!=account.Country || a.Manager!=r.Id ||
+                a.Currency!=currency!.Id || a.Id!=account.Id))
             {problem="Данные изменились. Проверьте выбор заново.";return;}
             life.Token.ThrowIfCancellationRequested();
             departing=true;

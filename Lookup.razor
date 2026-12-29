@@ -8,15 +8,17 @@
 @{
     var current=source;
 }
-<div class="sz-lookup" data-clay-field="@(FieldKey??Label)" title="@Hint">
-    <ClaySelect TItem="Choice" TValue="int?" @key="current" Options="options" Value="Value"
+<div class="sz-lookup" data-clay-field="@Path" title="@Hint" @oninput="Track">
+    <ClayFieldChange WatchLookupRaw="@(Document!=null)" Changed="@(Document!=null && initial!=Value)">
+    <ClaySelect TItem="Choice" TValue="int?" @key="current" Options="options" Value="candidate"
         ValueSelector="@(x=>(int?)x.Id)" TextSelector="Display" DataSource="current"
         AdvancedSearch="@(options.AlwaysShowAdvancedSearch?Advanced:null)" ViewItem="@(card?View:null)"
-        Cleared="@(()=>Accept(current,null))" ValueChanged="@(x=>x.HasValue?Accept(current,x):Task.CompletedTask)">
+        Cleared="@(()=>Accept(current,null))" ValueChanged="@(x=>InputValue(current,x))">
         <ItemTemplate Context="item">
             <span title="@item.Title">@RowText(item)</span>
         </ItemTemplate>
     </ClaySelect>
+    </ClayFieldChange>
     @if(Latin && description!=null){<MudText Typo="Typo.caption">@description</MudText>}
     @if(problem!=null){<MudText Color="Color.Error" role="alert">@problem</MudText>}
 </div>
@@ -44,7 +46,24 @@
     [Parameter] public long Revision {get;set;}
     /// <summary>Повторно проверенный результат.</summary>
     [Parameter] public EventCallback<Choice?> Pick {get;set;}
+    [CascadingParameter] private IClayDocumentPage? Document {get;set;}
+    private string Path=>FieldKey??Label;
     private Source source=null!;
+    private int? candidate,accepted,initial;
+    private bool applying;
+    private bool initialized;
+    internal bool Pending {get;private set;}
+    private async Task Track(ChangeEventArgs args)
+    {
+        if(Locked || life.IsCancellationRequested)return;
+        var text=args.Value?.ToString()??"";
+        var value=source.Resolved;
+        var baseline=Value==null?"":value!=null && value.Id==Value?Display(value):null;
+        Pending=text!=baseline;
+        if(Document==null || Events==null)return;
+        Document.Raw(Path,Pending?text:null);
+        await Events.Changed();
+    }
     private readonly ClaySelectOptions options=new() { LabelPlacement=ClayLabelPlacement.Left };
     private long ticket;
     private bool card;
@@ -57,7 +76,15 @@
     /// <inheritdoc/>
     protected override async Task OnParametersSetAsync()
     {
-        if(source?.Filter!=Filter) { source=new(Directory,Filter); ticket++; problem=null;described=null;description=null; }
+        if(!initialized){initial=Value;initialized=true;}
+        var newSource=source?.Matches(Filter)!=true;
+        if(newSource || accepted!=Value)
+        {
+            accepted=candidate=Value;
+            Pending=false;
+        }
+        if(source==null || newSource) { source=new(Directory,Filter); ticket++; problem=null;described=null;description=null; }
+        options.DraftKey=Document==null?null:Path;
         options.Label=Label;
         options.Placeholder=Hint??"";
         options.ReadOnly=Locked;
@@ -144,9 +171,17 @@
         return null;
     }
 
+    // Разрешение названия по ID тоже вызывает SelectedItemChanged. Оно не является выбором пользователя.
+    private Task InputValue(Source origin,int? id)
+    {
+        if(source!=origin || Locked || applying)return Task.CompletedTask;
+        candidate=id;
+        return id.HasValue?Accept(origin,id):Task.CompletedTask;
+    }
+
     private async Task Accept(Source origin,int? selected)
     {
-        if(Locked || source!=origin) return;
+        if(Locked || source!=origin || applying) return;
         var id=++ticket;
         var start=Revision;
         try
@@ -154,9 +189,19 @@
             var choice=selected==null?null:verified?.Id==selected?verified:await origin.GetByIdAsync(selected,life.Token);
             if(life.IsCancellationRequested || id!=ticket || start!=Revision || Locked) return;
             if(selected!=null && choice==null){problem="Выбор устарел. Повторите поиск.";return;}
-            problem=null;
-            await Pick.InvokeAsync(choice);
-            applied=choice?.Id;
+            applying=true;
+            try
+            {
+                problem=null;
+                Pending=false;
+                Document?.Raw(Path,null);
+                if(Value!=choice?.Id)await Pick.InvokeAsync(choice);
+                if(life.IsCancellationRequested)return;
+                applied=choice?.Id;
+                candidate=Value;
+                if(Document!=null && Events!=null)await Events.Changed();
+            }
+            finally{applying=false;}
         }
         catch(OperationCanceledException) when(life.IsCancellationRequested) {}
         catch(Exception) { if(id==ticket && start==Revision) problem="Не удалось проверить выбор."; }
@@ -165,6 +210,11 @@
     private sealed class Source(ISzDirectory directory,SzFilter filter):IClaySelectDataSource<Choice,int?>
     {
         internal SzFilter Filter=>filter;
+        // Эти справочники не фильтруются по дате. Смена даты при blur не должна уничтожать
+        // кнопку под указателем в момент открытия следующего поля.
+        internal bool Matches(SzFilter next)=>filter==next ||
+            filter.Source is "currency" or "tax-kind" or "tax-status" or "fund-status" && filter with {Day=next.Day}==next;
+        internal Choice? Resolved {get;private set;}
         public async Task<ClaySelectResult<Choice>> SearchAsync(ClaySelectSearchRequest request,CancellationToken ct)
         {
             var list=Choices()?.Where(x=>x.Title.Contains(request.SearchText.Trim(),StringComparison.CurrentCultureIgnoreCase)).ToArray()
@@ -175,8 +225,10 @@
         public async Task<Choice?> GetByIdAsync(int? id,CancellationToken ct)
         {
             if(id==null)return null;
-            if(Choices() is {} fixedList)return fixedList.SingleOrDefault(x=>x.Id==id);
-            return (await directory.Find(filter,"",id,ct)).SingleOrDefault();
+            var value=Choices() is {} fixedList?fixedList.SingleOrDefault(x=>x.Id==id):
+                (await directory.Find(filter,"",id,ct)).SingleOrDefault();
+            ct.ThrowIfCancellationRequested();
+            return Resolved=value;
         }
     }
     /// <inheritdoc/>

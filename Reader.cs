@@ -41,6 +41,7 @@ internal sealed class Launch
 
 internal sealed record Prefill(int? Source,int? Field,int? Parent,int? Person,int? Contract,bool Auto)
 {
+    internal string? Hint {get;init;}
     internal static (Prefill Input,string Address) Parse(Uri uri)
     {
         var query=QueryHelpers.ParseQuery(uri.Query);
@@ -58,6 +59,13 @@ internal sealed record Prefill(int? Source,int? Field,int? Parent,int? Person,in
         var person=Read("currentperson");
         var contract=Read("contractId");
         var auto=Read("auto");
+        var incomplete=auto==1 && id==0 && parent==null && person==null &&
+            (source==null || field==null || contract==null);
+        if(incomplete)
+        {
+            source=field=contract=null;
+            auto=0;
+        }
         if (source<=0 || field<=0 || person<=0 || parent<=0 || contract<=0 || source==null && field!=null ||
             parent!=null && (id!=0 || source!=null || person!=null) || auto is not (null or 0 or 1) ||
             auto==1 && (id!=0 || contract==null || source==null || field==null) || auto!=1 && contract!=null ||
@@ -68,13 +76,17 @@ internal sealed record Prefill(int? Source,int? Field,int? Parent,int? Person,in
         if(query.TryGetValue("prn",out var p) && !string.Equals(p,"yes",StringComparison.OrdinalIgnoreCase))
             throw new FormatException("Для печати используйте prn=yes и номер сохранённой карточки.");
         foreach(var key in new[]{"docId","fieldId","parentID","currentperson","contractId","auto","docdir"}) query.Remove(key);
-        return (new(source,field,parent,person,contract,auto==1),QueryHelpers.AddQueryString(uri.GetLeftPart(UriPartial.Path),query));
+        return (new(source,field,parent,person,contract,auto==1)
+        {
+            Hint=incomplete?"Для автозаполнения нужны договор, документ и поле основания. Заполните записку вручную.":null
+        },QueryHelpers.AddQueryString(uri.GetLeftPart(UriPartial.Path),query));
     }
 }
 
 internal sealed class MemoPage<T>(DocumentSession<T> session,IDocumentActor actor,IDocumentStore<T> store)
     : DocumentPage<T>(session,actor,store) where T:Memo
 {
+    internal string? Hint {get;set;}
     /// <inheritdoc/>
     protected override string Field(string path)=>path switch
     {
@@ -115,7 +127,7 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
             ViewOnly=args.TryGetValue("readonly",out var val) && val.ToString().ToLowerInvariant() is "yes" or "1",
             SuppressSignatures=args.TryGetValue("noSign",out var flag) && flag.ToString()!="0"
         };
-        var page=new MemoPage<T>(session,actor,store);
+        var page=new MemoPage<T>(session,actor,store){Hint=input?.Hint};
         if(entry.Print) return page;
 
         if(!session.Editable) return page;
@@ -171,13 +183,39 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
                     throw new FormatException("Переданы разные договоры.");
                 var currency=agreement.Currency==0?183:agreement.Currency;
                 if(choice.Currency!=0 && choice.Currency!=currency) throw new FormatException("Валюты договора и основания различаются.");
-                if(import)SzRules.RequireAgreement((Commercial)(Memo)memo,day,agreement);
-                memo=memo with { Payer=agreement.Other,Recipient=agreement.Manager,
-                    Amount=import?memo.Amount:field.FieldId==key?null:choice.Amount,Currency=currency };
+                if(agreement.Other<=0 || agreement.Manager<=0 || import && (agreement.Other!=memo.Payer || agreement.Manager!=memo.Recipient))
+                    throw new FormatException("Стороны договора и основания не согласованы.");
+                memo=memo with {Payer=agreement.Other,Recipient=agreement.Manager,
+                    Amount=import?memo.Amount:field.FieldId==key?null:choice.Amount,Currency=currency};
+                var template="";
+                try
+                {
+                    var plan=await directory.ScheduleAsync(contract,choice.Kind,ct);
+                    if(plan==null || choice.Stamp==null)page.Hint="Нет единственного графика договора. Проверьте сумму и дату вручную.";
+                    else
+                    {
+                        var month=plan.Month(DateOnly.FromDateTime(choice.Stamp.Value));
+                        var due=await plan.DueAsync(month,day,agreement,directory,ct);
+                        var customer=(await directory.Find(new("person",due,Payer:true),"",memo.Payer,ct)).Single();
+                        var contractor=(await directory.Find(new("person",due),"",memo.Recipient,ct)).Single();
+                        template=plan.Describe(month,customer.Name??customer.Title,contractor.Name??contractor.Title);
+                        if(template.Length>500)throw new FormatException();
+                        if(plan.Amount is >0 && import && memo.Amount!=plan.Amount)
+                            page.Hint="Сумма основания отличается от абонентской платы. Проверьте расчёт.";
+                        memo=memo with {Due=due,Amount=!import && plan.Amount>0?plan.Amount:memo.Amount};
+                        day=due;
+                    }
+                }
+                catch(Exception) when(!ct.IsCancellationRequested)
+                {
+                    template="";
+                    page.Hint="Не подтверждён график, календарь или шаблон договора. Сверьте реквизиты вручную.";
+                }
                 var prior=(await directory.Find(new("prior",day,contract,Other:definition.Map.Type,Kind:key),"",0,ct)).SingleOrDefault();
                 var paymentCurrency=memo is CurrencyTransfer?currency:183;
                 if(memo is CurrencyTransfer fx)memo=(T)(Memo)(fx with {PaymentCurrency=paymentCurrency});
                 if(prior!=null)
+                try
                 {
                     var history=await store.ReadAsync(prior.Id,ct);
                     history.Require(definition.Map.Type,prior.Id,user.Id);
@@ -213,6 +251,28 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
                         data=data with {Sections=sections};
                     }
                 }
+                catch(Exception) when(!ct.IsCancellationRequested)
+                {
+                    page.Hint="Предыдущая записка недоступна. Сверьте реквизиты вручную.";
+                }
+                if(template!="")data=data with {Header=data.Header with {Description=template}};
+                if(memo is Domestic or Correspondent && memo.Amount is >0 && data.Sections.Get<Allocation>("vat").Rows.IsEmpty)
+                {
+                    var lines=await directory.Find(new("contract-lines",day,contract),"",null,ct);
+                    if(lines.Length>0)
+                    {
+                        var rates=await directory.Find(new("vat",day,memo.Payer,Other:memo.Recipient),"",null,ct);
+                        var positions=Settlement.ContractVat(lines,rates,memo.Amount.Value);
+                        if(positions.Length==0)page.Hint="Проверьте распределение НДС по позициям договора вручную.";
+                        else
+                        {
+                            var vat=data.Sections.Get<Allocation>("vat");
+                            foreach(var line in positions)vat=vat.Add(line);
+                            data=data with {Sections=data.Sections.With(vat)};
+                        }
+                    }
+                }
+                memo=Settlement.Rate(memo,data.Sections);
                 if(memo.Account==null && agreement.Bank>0 &&
                    (await directory.Find(new("account",day,memo.Recipient,paymentCurrency,Kind:paymentCurrency==183?1:2),"",agreement.Bank,ct)).SingleOrDefault() is {} suggested &&
                    SzRules.Route(suggested.Currency,suggested.Country)==definition.Map.Type)
@@ -220,7 +280,14 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
             }
         }
         if(entry.Id==0 && memo is Commercial commercial)
+        {
             memo=(T)(Memo)(commercial with { PayerFor=commercial.PayerFor??commercial.Payer,RecipientFor=commercial.RecipientFor??commercial.Recipient });
+            if(data.Links.Items.Any(x=>x.FieldId is 63 or 175 or 549))
+            {
+                data=await Agreements.CompleteAsync(data with {Body=memo},definition,directory,null,_=>Task.FromResult(false),ct);
+                memo=data.Body;
+            }
+        }
         ct.ThrowIfCancellationRequested();
         if(data!=source.Content || memo!=source.Content.Body)
             session.Change(data with { Body=memo });
