@@ -1,4 +1,6 @@
 @inject Generations Profile
+@inject IConfiguration Configuration
+@inject IWebHostEnvironment Environment
 @typeparam T where T:Memo
 @inject ISzDirectory Directory
 @inject IDocumentStore<T> Store
@@ -24,7 +26,11 @@
                 <ClayColumnDef ColumnId="4" SqlName="Manager" DisplayName="Состояние"/>
             </ColumnDefs>
             <Columns>
-                <ClayColumn TEntity="Choice" ColumnId="1" TextSelector="@(x=>x.Title)"/>
+                <ClayColumn TEntity="Choice" ColumnId="1">
+                    <CellTemplate Context="cell">
+                        <MudLink Disabled="@(loading || S.Blocked)" OnClick="@(()=>Reopen(cell.Item))">@(string.IsNullOrWhiteSpace(cell.Item.Title)?"б/н":cell.Item.Title)</MudLink>
+                    </CellTemplate>
+                </ClayColumn>
                 <ClayColumn TEntity="Choice" ColumnId="2" TextSelector='@(x=>x.Stamp?.ToString("dd.MM.yyyy")??"")'/>
                 <ClayColumn TEntity="Choice" ColumnId="3" TextSelector='@(x=>x.Amount?.ToString("N2")??"")'/>
                 <ClayColumn TEntity="Choice" ColumnId="4" TextSelector='@(x=>x.Manager==2?"Завершено":x.Manager==1?"Подписано":"Не подписано")'/>
@@ -121,7 +127,7 @@
                 try
                 {
                     var currency=S.Source.Content.Body is CurrencyTransfer fx?fx.Currency??0:(int?)null;
-                    difference=Settlement.Balance(amount,party,payments,currency);
+                    difference=Settlement.Balance(amount,(S.Source.Content.Body as Commercial)?.RecipientFor??party,payments,currency);
                 }
                 catch(DocumentRuleException){balance="Недостаточно данных для сверки остатка.";return true;}
                 if(difference!=0)balance=$"{(difference>0?"Остаток":"Переплата")} · {Math.Abs(difference):N2}";
@@ -167,6 +173,43 @@
         catch(Exception){return false;}
     }
 
+    private Uri PaymentAddress(Uri address)
+    {
+        if(Environment.IsDevelopment() && Configuration["SZ:PaymentBase"] is string path &&
+           Uri.TryCreate(path,UriKind.Absolute,out var root) && root.IsLoopback &&
+           root.Scheme is "http" or "https" && root.UserInfo=="" && root.Query=="" && root.Fragment=="")
+            return new Uri(root,$"f{Kind}.aspx");
+        return address;
+    }
+
+    private async Task Reopen(Choice item)
+    {
+        if(loading || S.Blocked || S.Busy || !documents.Contains(item) || route==null)return;
+        var current=S;
+        var start=++generation;
+        loading=true;
+        try
+        {
+            if(!await MemoAccess.CurrentAsync(Page,Events) || current!=S || start!=generation)return;
+            var latest=(await Directory.Find(Filter("route"),"",null,life.Token)).SingleOrDefault();
+            var children=await Directory.Find(Filter("linked"),"",null,life.Token);
+            if(latest==null || latest.Id!=route.Id || latest.Kind!=Kind || latest.Title!=route.Title ||
+               !children.Any(x=>x.Id==item.Id && x.Kind==Kind && !x.MissingBody) ||
+               !Uri.TryCreate(latest.Title,UriKind.Absolute,out var address) || address.Scheme is not ("http" or "https") ||
+               address.UserInfo!="" || QueryHelpers.ParseQuery(address.Query).Keys.Any(x=>new[]{"id","docid","fieldId","part","bcid"}.Contains(x,StringComparer.OrdinalIgnoreCase)))
+                throw new DocumentConflictException();
+            if(current!=S || start!=generation || S.Blocked || S.Busy)return;
+            var target=PaymentAddress(address);
+            var url=QueryHelpers.AddQueryString(target.ToString(),"Id",item.Id.ToString());
+            await Register();
+            if(current!=S || start!=generation || life.IsCancellationRequested)return;
+            if(!await JS.InvokeAsync<bool>("clayDocumentChild.open",life.Token,url,$"docs.sz.view.{S.Source.Id}.{item.Id}",registration,
+                Guid.NewGuid().ToString("N"),target.GetLeftPart(UriPartial.Authority)))problem="Разрешите открытие окна.";
+        }
+        catch(Exception){if(current==S && start==generation)problem="Связанный платёж недоступен. Обновите список.";}
+        finally{if(start==generation)loading=false;}
+    }
+
     private async Task Open(int? part,int? existing)
     {
         if(!Eligible || route==null || part<0)return;
@@ -186,24 +229,35 @@
             }
             else if(part!=null || !current.Signs.Finished)throw new DocumentConflictException();
             var check=(await Directory.Find(Filter("route"),"",null,life.Token)).SingleOrDefault();
-            if(!source.SameVersion(current) || check==null || check.Id!=menu.Id || check.Kind!=Kind || check.Manager!=menu.Manager || check.Title!=menu.Title)
+            // Первая сохранённая связь меняет только признак наличия детей.
+            var expected=source;
+            if(!source.Archive.HasChildren && current.Archive.HasChildren && documents.Length>0)
+                expected=source with { Archive=source.Archive with {HasChildren=true} };
+            if(!expected.SameVersion(current) || check==null || check.Id!=menu.Id || check.Kind!=Kind || check.Manager!=menu.Manager || check.Title!=menu.Title)
                 throw new DocumentConflictException();
             var related=await Directory.Find(Filter("linked"),"",null,life.Token);
             if(related.Any(x=>x.Id<=0 || x.MissingBody) || check.Manager is 11 or 21 && related.Length!=0)
                 throw new DocumentConflictException();
+            if(current.Content.Body is Commercial)
+                foreach(var type in new[]{2066,2259,2339}.Where(x=>x!=Kind))
+                    if((await Directory.Find(Filter("linked") with {Kind=type},"",null,life.Token)).Any(x=>x.Id<=0 || x.MissingBody))
+                        throw new DocumentConflictException();
             if(existing.HasValue && (check.Manager is not (12 or 22) ||
                 (await Directory.Find(Filter("candidates"),"",existing,life.Token)).Length!=1))throw new DocumentConflictException();
             if(!Uri.TryCreate(check.Title,UriKind.Absolute,out var address) || address.Scheme is not ("http" or "https") ||
                 address.UserInfo!="" || QueryHelpers.ParseQuery(address.Query).Keys.Any(x=>new[]{"DocId","fieldId","id","part"}.Contains(x,StringComparer.OrdinalIgnoreCase)))
                 throw new FormatException("Не подтверждён адрес получателя.");
             if(start!=generation || S.Revision!=revision || S.Blocked || S.Busy || S.Modified)return;
+            address=PaymentAddress(address);
             var url=QueryHelpers.AddQueryString(address.ToString(),"docid",source.Id.ToString());
             if(existing.HasValue || check.Manager is 11 or 21)url=QueryHelpers.AddQueryString(url,"fieldId",check.Id.ToString());
             if(existing.HasValue)url=QueryHelpers.AddQueryString(url,"Id",existing.Value.ToString());
             if(part.HasValue)url=QueryHelpers.AddQueryString(url,"part",part.Value.ToString());
             await Register();
             if(life.IsCancellationRequested || start!=generation || S.Revision!=revision || S.Blocked || S.Busy || S.Modified)return;
-            if(!await Windows.OpenAsync(url,$"docs.sz.child.{Kind}.{source.Id}.{part}.{existing}",life.Token,registration))
+            var key=$"docs.sz.child.{Kind}.{source.Id}.{part}.{existing}";
+            if(!await JS.InvokeAsync<bool>("clayDocumentChild.open",life.Token,url,key,registration,
+                Guid.NewGuid().ToString("N"),address.GetLeftPart(UriPartial.Authority)))
                 problem="Разрешите открытие окна.";
         }
         catch(Exception ex)
@@ -221,7 +275,11 @@
         life.Cancel();
         if(callback!=null)
         {
-            try {await JS.InvokeVoidAsync("clayFormWindow.unregisterRefresh",registration);}
+            try
+            {
+                await JS.InvokeVoidAsync("clayFormWindow.unregisterRefresh",registration);
+                await JS.InvokeVoidAsync("clayDocumentChild.dispose",registration);
+            }
             catch(JSDisconnectedException){}
             catch(JSException){}
             catch(OperationCanceledException){}

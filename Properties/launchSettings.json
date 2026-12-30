@@ -6,6 +6,7 @@
       "applicationUrl": "http://localhost:5030",
       "environmentVariables": {
         "ASPNETCORE_ENVIRONMENT": "Development",
+        "SZ__PaymentBase": "http://localhost:5032/",
         "URI_person_search": "http://localhost:5024/Search",
         "URI_person_form": "http://localhost:5024/Dossier.aspx",
         "URI_budgetline_search": "http://localhost:5031/search.aspx",
