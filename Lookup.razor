@@ -53,7 +53,8 @@
     private int? candidate,accepted,initial;
     private ClaySelect<Choice,int?>? control;
     private string? replay;
-    private bool applying;
+    private long? applyingTicket;
+    private bool ApplyingCurrent=>applyingTicket==ticket;
     private int resolving;
     private (Source Origin,int? Key,long Ticket,long Revision)? pendingChoice;
     /// <summary>Диалог запрещает подтверждение до окончания выбора.</summary>
@@ -63,7 +64,7 @@
     /// <summary>Диалог строки проверяет документ родителя до принятия ответа из внешнего окна.</summary>
     [Parameter] public Func<Task<bool>>? IsCurrent {get;set;}
     private bool searching;
-    internal bool Pending=>typed || resolving>0 || applying || searching;
+    internal bool Pending=>typed || resolving>0 || searching;
     private async Task Track(ChangeEventArgs args)
     {
         if(Locked || life.IsCancellationRequested)return;
@@ -232,7 +233,7 @@
     // Разрешение названия по ID тоже вызывает SelectedItemChanged. Оно не является выбором пользователя.
     private async Task DisplayResolved(Source origin,Choice? item)
     {
-        if(item==null || source!=origin || life.IsCancellationRequested || !typed || applying || Locked ||
+        if(item==null || source!=origin || life.IsCancellationRequested || !typed || ApplyingCurrent || Locked ||
            item.Id!=Value || candidate!=Value || control==null || Document is not IMemoInput owner)return;
         // Название по ID может прийти уже после первой отрисовки восстановленного поиска.
         if(owner.PendingText(Path) is {} raw)await control.RestoreDraftTextAsync(raw);
@@ -240,14 +241,16 @@
 
     private Task InputValue(Source origin,int? id)
     {
-        if(source!=origin || Locked || applying)return Task.CompletedTask;
+        // При новом вводе ClaySelect сначала очищает ключ, затем Track меняет ticket.
+        // Если отбросить очистку, перерисовка вернёт старый текст до следующего Enter.
+        if(source!=origin || Locked || id.HasValue && ApplyingCurrent)return Task.CompletedTask;
         candidate=id;
         return id.HasValue?Accept(origin,id):Task.CompletedTask;
     }
 
     private async Task Accept(Source origin,int? selected)
     {
-        if(Locked || source!=origin || applying)return;
+        if(Locked || source!=origin || ApplyingCurrent)return;
         // Потеря фокуса может повторно выбрать ту же строку, пока проверка первого выбора не завершена.
         // Новый поиск увеличивает ticket и по-прежнему может вытеснить старый.
         if(pendingChoice==(origin,selected,ticket,Revision))return;
@@ -291,7 +294,7 @@
             var choice=selected==null?null:verified?.Id==selected?verified:await origin.GetByIdAsync(selected,life.Token);
             if(life.IsCancellationRequested || id!=ticket || start!=Revision || Locked) return;
             if(selected!=null && choice==null){problem="Выбор устарел. Повторите поиск.";return;}
-            applying=true;
+            applyingTicket=id;
             try
             {
                 problem=null;
@@ -302,7 +305,7 @@
                 applied=choice?.Id;
                 if(through.HasValue && Events!=null)await Events.ReconcileAsync(through,Path);
             }
-            finally{applying=false;}
+            finally{if(applyingTicket==id)applyingTicket=null;}
         }
         catch(OperationCanceledException) when(life.IsCancellationRequested) {}
         catch(Exception) { if(id==ticket && start==Revision) problem="Не удалось проверить выбор."; }

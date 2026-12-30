@@ -1,6 +1,16 @@
-// Firefox посылает pointerleave и pointerenter подсказке при уходе из документа,
-// когда транспорт Blazor уже закрыт, но pagehide ещё не наступил.
 (() => {
+    // До отложенного автофокуса MudEx клавиши могут попасть в body. Передаём
+    // фокус окну позиции при появлении в DOM, затем штатный выбор поля работает сам.
+    const opened = new WeakSet()
+    new MutationObserver(() => {
+        const dialog = document.querySelector(".mud-dialog:not([data-mud-extended]):has(.sz-lookup)")
+        if (!dialog || opened.has(dialog)) return
+        opened.add(dialog)
+        if (!dialog.contains(document.activeElement)) dialog.focus({preventScroll:true})
+    }).observe(document.body, {childList:true, subtree:true})
+
+    // Firefox посылает pointerleave и pointerenter подсказке при уходе из документа,
+    // когда транспорт Blazor уже закрыт, но pagehide ещё не наступил.
     let leaving
     window.addEventListener("beforeunload", () => {
         leaving?.abort()
