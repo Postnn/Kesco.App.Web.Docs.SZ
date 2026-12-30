@@ -55,6 +55,7 @@
     private string? replay;
     private bool applying;
     private int resolving;
+    private (Source Origin,int? Key,long Ticket,long Revision)? pendingChoice;
     /// <summary>Диалог запрещает подтверждение до окончания выбора.</summary>
     [Parameter] public EventCallback<bool> PendingChanged {get;set;}
     private bool initialized;
@@ -247,6 +248,9 @@
     private async Task Accept(Source origin,int? selected)
     {
         if(Locked || source!=origin || applying)return;
+        // Потеря фокуса может повторно выбрать ту же строку, пока проверка первого выбора не завершена.
+        // Новый поиск увеличивает ticket и по-прежнему может вытеснить старый.
+        if(pendingChoice==(origin,selected,ticket,Revision))return;
         // ClaySelect при уходе с поля может снова подтвердить исходный ключ.
         // Без поискового ввода это не команда и не повод очищать область черновика.
         if(selected.HasValue && selected==Value && !typed && resolving==0 &&
@@ -275,6 +279,7 @@
     {
         var id=++ticket;
         var start=Revision;
+        pendingChoice=(origin,selected,id,start);
         try
         {
             long? through=null;
@@ -303,6 +308,7 @@
         catch(Exception) { if(id==ticket && start==Revision) problem="Не удалось проверить выбор."; }
         finally
         {
+            if(pendingChoice?.Ticket==id)pendingChoice=null;
             // До подтверждения родителем название из списка не является значением поля.
             if(id==ticket && source==origin && !life.IsCancellationRequested)
             {
