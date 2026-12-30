@@ -4,7 +4,7 @@ using Microsoft.AspNetCore.WebUtilities;
 
 namespace Kesco.App.Web.Docs.SZ;
 
-/// <summary>Параметры, распознаваемые получателями Persons и Stores. Режим возврата задаёт служба выбора.</summary>
+/// <summary>Параметры, распознаваемые получателями Persons, Stores и BudgetLines. Режим возврата задаёт служба выбора.</summary>
 internal static class DirectoryLinks
 {
     internal static string? Address(IConfiguration config,string key)
@@ -14,8 +14,19 @@ internal static class DirectoryLinks
         return address.AbsoluteUri;
     }
 
-    internal static string? Search(IConfiguration config,SzFilter filter,string? path,string text)
+    internal static string? Search(IConfiguration config,SzFilter filter,string? path,string text,int? selected=null)
     {
+        if(filter.Source=="budget")
+        {
+            if(filter.Manager is not >0 || filter.BudgetRoot is not >0 || Address(config,"URI_budgetline_search") is not {} budget)
+                return null;
+            return QueryHelpers.AddQueryString(budget,new Dictionary<string,string?>
+            {
+                ["blineroot"]=filter.BudgetRoot.Value.ToString(CultureInfo.InvariantCulture),
+                ["search"]=text,
+                ["id"]=selected>0?selected.Value.ToString(CultureInfo.InvariantCulture):null
+            });
+        }
         bool store=filter.Source=="account";
         if(!store && filter.Source is not ("person" or "bank"))return null;
         var root=Address(config,store?"URI_store_search":"URI_person_search");

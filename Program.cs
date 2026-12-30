@@ -60,19 +60,12 @@ di.AddScoped(s => new DocumentSources(s.GetRequiredKeyedService<DbManager>("DS_d
     s.GetRequiredService<IDocumentActor>()));
 di.AddScoped<IDocumentMessages,SqlDocumentMessages>();
 
-di.AddScoped<ISzDirectory>(s=>new SzDirectory(s.GetRequiredService<DocumentSources>(),
-    config.GetConnectionString("DS_errors") is {Length:>0} requests
-        ? new DbManager(requests,s.GetRequiredService<ISqlErrorHandler>(),impersonationIdentityResolver:()=>ClaySqlWindowsIdentity.ResolveAsync(s))
-        : null));
+di.AddScoped<ISzDirectory,SzDirectory>();
 di.AddScoped<Launch>();
-var stp=config.GetSection("STP");
-var single=SinglePayment.From(stp["Year"],stp["RecipientId"],stp["RecipientRSId"],stp["KBK"],stp["Purpose"]);
-var years=config.GetSection("SZ:Periods");
-int ReadYear(string key)=>int.TryParse(years[key],out var value)?value:0;
-var profile=years.Exists()?new Generations(ReadYear("Date11"),ReadYear("Date12"),ReadYear("Date14"),ReadYear("Date17")):Generations.Legacy;
-di.AddSingleton(profile);
-di.AddSingleton(new TaxSettings(single));
-di.AddScoped(s=>SzDefinitions.Register(single,profile,s.GetRequiredService<ISzDirectory>()));
+var taxes=new TaxSettings(config);
+di.AddSingleton(taxes.Periods);
+di.AddSingleton(taxes);
+di.AddScoped(s=>SzDefinitions.Register(taxes.Single,taxes.Periods,s.GetRequiredService<ISzDirectory>()));
 Register<Domestic>(2294);
 Register<Correspondent>(2327);
 Register<CurrencyTransfer>(2295);

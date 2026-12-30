@@ -8,6 +8,7 @@
         "ASPNETCORE_ENVIRONMENT": "Development",
         "URI_person_search": "http://localhost:5024/Search",
         "URI_person_form": "http://localhost:5024/Dossier.aspx",
+        "URI_budgetline_search": "http://localhost:5031/search.aspx",
         "URI_store_search": "http://localhost:5026/Search.aspx",
         "URI_store_form": "http://localhost:5026/Store.aspx",
         "URI_user_form": "http://localhost:5022/user"

@@ -3,7 +3,7 @@
 @inject ISzDirectory Directory
 @inject IDocumentStore<T> Store
 @inject Clayzor.Lib.Web.Controls.Services.ClayFormWindowService Windows
-@inject IConfiguration Configuration
+@inject TaxSettings Taxes
 @using Microsoft.AspNetCore.WebUtilities
 @using Microsoft.JSInterop
 @inject IJSRuntime JS
@@ -50,7 +50,7 @@
     {
         @if(S.Input.Body is Contributions fund)
         {
-            @foreach(var line in SzRules.Payable(fund,Profile).Where(x=>!string.IsNullOrWhiteSpace(Configuration[$"SZ:KBK{x.Part+1}"])))
+            @foreach(var line in SzRules.Payable(fund,Profile).Where(x=>Taxes.Code(x.Part)!=null))
             {
                 <ClayToolbarButton Options='new(){Text=$"Поручение · {line.Caption} · {line.Amount:N2}"}' OnClick="@(()=>Open(line.Part,null))"/>
             }
@@ -181,7 +181,7 @@
             var current=await Store.ReadAsync(source.Id,life.Token);
             if(current.Content.Body is Contributions fund)
             {
-                if(part==null || existing!=null || string.IsNullOrWhiteSpace(Configuration[$"SZ:KBK{part+1}"]) ||
+                if(part==null || existing!=null || Taxes.Code(part.Value)==null ||
                    !SzRules.Payable(fund,Profile).Any(x=>x.Part==part))throw new DocumentConflictException();
             }
             else if(part!=null || !current.Signs.Finished)throw new DocumentConflictException();

@@ -2,9 +2,7 @@
 @using MudBlazor.Extensions
 @inject IDialogService Dialogs
 @inject ISzDirectory Directory
-@inject IConfiguration Configuration
-@inject Clayzor.Lib.Web.Controls.Services.ClayFormWindowService Windows
-@if(Vat || budgetEnabled || !Rows.Rows.IsEmpty)
+@if(Vat || BudgetEnabled || !Rows.Rows.IsEmpty)
 {
     <section class="sz-row sz-allocation" data-section="@Section">
         @if(Rows.Rows.IsEmpty || !Vat && Rows.Rows.Length==1 && !HasRaw)
@@ -23,10 +21,6 @@
                         <Lookup Label="@label" FieldKey="@Section" Filter="InlineFilter" Value="@(current?.Data.Item??ScalarVat)"
                             Revision="S.Revision" Locked="Locked" Pick="InlineChoice"/>
                     </div>
-                    @if(current!=null && BudgetUrl!=null)
-                    {
-                        <ClayButton Text="Открыть статью бюджета" Icon="@Icons.Material.Outlined.OpenInNew" OnClick="@(()=>OpenBudget(current))"/>
-                    }
                     @if(current!=null && S.Editable)
                     {
                         <ClayButton Text="Изменить позицию бюджета" Icon="@Icons.Material.Outlined.Edit" Disabled="Locked" OnClick="@(()=>Edit(current))"/>
@@ -67,10 +61,6 @@
                 </Columns>
                 <RowActions Context="row">
                     <span data-sz-position-actions>
-                        @if(!Vat && BudgetUrl!=null)
-                        {
-                            <ClayButton Text="Открыть статью бюджета" Icon="@Icons.Material.Outlined.OpenInNew" OnClick="@(()=>OpenBudget(row))"/>
-                        }
                         <ClayToolbarButton Options='new(){Text="В начало"}' Disabled="@(Locked || Rows.Rows[0].LocalId==row.LocalId)"
                             OnClick="@(()=>Move(row))"/>
                         <ClayToolbarButton Options='new(){Text="Изменить"}' Disabled="Locked" OnClick="@(()=>Edit(row))"/>
@@ -103,28 +93,13 @@
     private bool Locked=>!S.Editable || S.Busy || Events.Lifetime.IsCancellationRequested;
     private DocumentSection<Allocation> Rows=>S.Input.Sections.Get<Allocation>(Section);
     private string? message;
-    private string? BudgetUrl=>DirectoryLinks.Address(Configuration,"URI_budgetline_form");
-    private async Task OpenBudget(DocumentRow<Allocation> row)
-    {
-        if(Vat || Contract==null || S.Revoked || S.Busy || BudgetUrl is not {} address)return;
-        var owner=S;
-        var before=owner.Revision;
-        try
-        {
-            var items=await Directory.Find(InlineFilter,"",row.Data.Item,Events.Lifetime);
-            if(Events.Lifetime.IsCancellationRequested || owner!=S || before!=S.Revision || S.Revoked || !Rows.Rows.Contains(row))return;
-            if(items.Length!=1 || items[0].Id!=row.Data.Item){message="Статья бюджета недоступна.";return;}
-            var url=Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(address,"id",row.Data.Item.ToString());
-            if(!await Windows.OpenAsync(url,"docs.sz.budget",Events.Lifetime))message="Разрешите открытие окна.";
-        }
-        catch(Exception){if(owner==S && before==S.Revision && !Events.Lifetime.IsCancellationRequested)message="Статья бюджета недоступна.";}
-    }
-    private bool budgetEnabled;
+    private int? budgetRoot;
+    private bool BudgetEnabled=>budgetRoot>0;
     private bool HasRaw=>Rows.Rows.Any(x=>S.Raw.ContainsKey(Rows.CellKey(x.LocalId,"Amount")));
     private int? ScalarVat=>Vat?S.Input.Body switch {Domestic d=>d.Vat,Correspondent c=>c.Vat,_=>null}:null;
     private DocumentLink? Contract=>S.Input.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
     private SzFilter InlineFilter=>Vat?new("vat",vatDate,S.Input.Body.Payer,Other:S.Input.Body.Recipient):
-        new("budget",S.Input.Body.Due??S.Input.Header.Date,Contract?.BasisId);
+        new("budget",S.Input.Body.Due??S.Input.Header.Date,BudgetEnabled?Contract?.BasisId:null){BudgetRoot=budgetRoot};
     private readonly Dictionary<int,string> names=[];
     private string Label(int id)=>names.GetValueOrDefault(id)??$"№ {id}";
     private DateOnly vatDate;
@@ -143,7 +118,7 @@
         var contract=Contract;
         var rows=Rows;
         message=null;
-        if(!Vat)budgetEnabled=false;
+        if(!Vat)budgetRoot=null;
         names.Clear();
         try
         {
@@ -157,12 +132,20 @@
             {
                 var basis=(await Directory.Find(new("basis",input.Header.Date,contract.FieldId,Other:S.Source.Type.Code),"",contract.BasisId,token)).SingleOrDefault();
                 if(generation!=turn || token.IsCancellationRequested)return;
-                budgetEnabled=basis?.SpecialBudget>0;
+                budgetRoot=basis?.Id==contract.BasisId?basis.SpecialBudget:null;
             }
-            if(rows.Rows.IsEmpty || !Vat && !budgetEnabled)return;
-            var options=await Directory.Find(InlineFilter,"",null,token);
+            if(rows.Rows.IsEmpty || !Vat && !BudgetEnabled)return;
+            var filter=InlineFilter;
+            var options=await Directory.Find(filter,"",null,token);
             if(generation!=turn || token.IsCancellationRequested)return;
             foreach(var option in options)names[option.Id]=option.Title;
+            // Быстрый список ограничен. Подпись выбранной в дереве статьи может быть за его пределами.
+            foreach(var id in rows.Rows.Select(r=>r.Data.Item).Distinct().Where(id=>!names.ContainsKey(id)))
+            {
+                var item=(await Directory.Find(filter,"",id,token)).SingleOrDefault();
+                if(generation!=turn || token.IsCancellationRequested)return;
+                if(item?.Id==id)names[id]=item.Title;
+            }
         }
         catch(Exception){if(generation==turn && !token.IsCancellationRequested)message="Не удалось проверить источник позиций.";}
     }
@@ -244,18 +227,21 @@
         var body=S.Input.Body;
         var contract=S.Input.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
         if(body.Payer==null || body.Amount is not >0){message="Сначала выберите плательщика и укажите сумму.";return;}
-        if(!Vat && contract==null){message="Для выбора статьи нужен договор.";return;}
+        if(!Vat && (contract==null || !BudgetEnabled)){message="Для выбора статьи нужен договор с доступной статьёй бюджета.";return;}
         var date=body.Due??DateOnly.FromDateTime(DateTime.Today);
         try { if(Vat)date=await VatDay(); }
         catch(Exception){message="Не удалось проверить даты оснований.";return;}
         if(await Events.InputRevisionAsync() is not long through || S!=owner || revision!=S.Revision || Locked)return;
-        var filter=Vat?new SzFilter("vat",date,body.Payer,Other:body.Recipient):new SzFilter("budget",date,contract!.BasisId);
+        var filter=Vat?new SzFilter("vat",date,body.Payer,Other:body.Recipient):InlineFilter;
+        bool Current()=>!Locked && owner==S && revision==S.Revision && (Vat || filter==InlineFilter);
+        async Task<bool> CurrentSelection()=>Current() && await MemoAccess.CurrentAsync(Page,Events) && Current();
         Events.Modal?.Invoke(true);
         try
         {
             var args=new DialogParameters
             {
                 [nameof(PositionDialog.Filter)]=filter,
+                [nameof(PositionDialog.IsCurrent)]=(Func<Task<bool>>)CurrentSelection,
                 [nameof(PositionDialog.Initial)]=row?.Data,
                 [nameof(PositionDialog.DefaultAmount)]=Rows.Rows.IsEmpty || !Vat && Rows.Rows.Length==1 && row!=null?body.Amount:null
             };
@@ -263,12 +249,12 @@
             using var cancel=Events.Lifetime.Register(()=>dialog.Close(DialogResult.Cancel()));
             var result=await dialog.Result;
             if(!await MemoAccess.CurrentAsync(Page,Events) || result is not {Canceled:false,Data:Allocation line} ||
-                Locked || S!=owner || S.Revision!=revision)return;
+                !Current())return;
             var valid=(await Directory.Find(filter,"",line.Item,Events.Lifetime)).SingleOrDefault();
             if(valid==null || valid.Id!=line.Item || line.Amount<=0 || decimal.Round(line.Amount,2)!=line.Amount ||
                 Vat && SzRules.Included(line.Amount,valid.Fraction)!=line.Tax ||
                 !Vat && (Rows.Rows.IsEmpty || Rows.Rows.Length==1 && row!=null) && line.Amount!=body.Amount ||
-                Locked || S!=owner || S.Revision!=revision){message="Состав изменился. Откройте строку повторно.";return;}
+                !await CurrentSelection()){message="Состав изменился. Откройте строку повторно.";return;}
             var changed=row==null?Rows.Add(line):Rows.Update(row.LocalId,line);
             if(row!=null)S.SetRaw(Rows.CellKey(row.LocalId,"Amount"),null);
             await Apply(changed,through,row);

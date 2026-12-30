@@ -115,6 +115,7 @@
             .Select(x=>int.TryParse(x.Value,out var id)?id:0).Where(id=>id>0)];
     }
     private string? problem,dateNote;
+    private bool wrongRecipient,wrongBank,hadRecipient;
     private long epoch;
     private (int?,int?,int?,int?,DateOnly)? loaded;
     private (int?,int?,int?,int?,DateOnly) Identity=>(Body.Recipient,Body.Account,Second,Payment,Day);
@@ -165,6 +166,10 @@
             Required="@(!second || !Fx)" Value="@(second?Second:Body.Account)" Pick="@(x=>SelectAccount(second,x))"
             Project="@(x=>string.IsNullOrEmpty(x.Number)?x.Title:x.Number)"/>
         @if(Fx){<span class="sz-en">@(second?"Beneficiary’s bank account":"Beneficiary account")</span>}
+        @if(second?wrongBank:wrongRecipient)
+        {
+            <div class="sz-under sz-note" role="alert">@(second?BankChain.WrongBank:BankChain.WrongRecipient)</div>
+        }
         @if((second?secondary:primary)?.Branch is {Length:>0} branch){<div class="sz-under">в @branch</div>}
     </div>;
 
@@ -224,6 +229,7 @@
     /// <inheritdoc/>
     protected override async Task OnParametersSetAsync()
     {
+        hadRecipient|=Body.Recipient!=null || S.Source.Content.Body.Recipient!=null || Body is Commercial {RecipientFor:>0};
         if(loaded==Identity)return;
         var previous=loaded;
         var checkDate=previous.HasValue && previous.Value.Item5!=Day && !PayeeLocked;
@@ -242,6 +248,7 @@
         }
         primary=secondary=null;
         checkedKeeper=null;
+        wrongRecipient=wrongBank=false;
         bool Current()=>version==epoch && !token.IsCancellationRequested && S==owner && target==Identity;
         async Task<Choice?> Get(SzFilter filter,int? id)=>id==null?null:
             (await Directory.Find(filter,"",id,token)).SingleOrDefault();
@@ -258,7 +265,13 @@
                 var value=await Get(Filter(false,true),first?.Bank);
                 if(!Current())return;
                 bank=value;
-                if(first==null)problem="Счёт получателя недоступен на дату платежа. Повторите выбор.";
+                if(first==null)
+                {
+                    var mismatch=await BankChain.ChangedAsync(Directory,Day,Body.Account,Body.Recipient,token);
+                    if(!Current())return;
+                    wrongRecipient=mismatch;
+                    if(!mismatch)problem="Счёт получателя недоступен на дату платежа. Повторите выбор.";
+                }
             }
             if(Second!=null)
             {
@@ -280,13 +293,20 @@
                 if(!Current())return;
                 secondary=other;
                 correspondent=matched;
-                if(other==null)problem=(problem==null?"":problem+" ")+"Счёт банка получателя недоступен на дату платежа. Повторите выбор.";
+                if(other==null)
+                {
+                    var mismatch=await BankChain.ChangedAsync(Directory,Day,Second,IntermediaryOwner,token);
+                    if(!Current())return;
+                    wrongBank=mismatch;
+                    if(!mismatch && !wrongRecipient)
+                        problem=(problem==null?"":problem+" ")+"Счёт банка получателя недоступен на дату платежа. Повторите выбор.";
+                }
             }
             if(checkDate && Current() && !PayeeLocked && problem!=null)
             {
                 var next=Body;
-                if(first==null && Body.Account!=null)next=next with {Account=null};
-                if(secondary==null && Second!=null)next=WithSecond(next,null);
+                if(first==null && !wrongRecipient && Body.Account!=null)next=next with {Account=null};
+                if(secondary==null && !wrongBank && !wrongRecipient && Second!=null)next=WithSecond(next,null);
                 if(next!=Body)
                 {
                     dateNote=problem;
@@ -318,7 +338,7 @@
         if(from==null || to==null || from==to)return;
         var question=new ClayDocumentQuestions(Dialogs,true,modal:Events.Modal);
         var answer=await question.ConfirmAsync(Page.View.Title,
-            "Поменять плательщика и получателя местами и заново подобрать банковские реквизиты?",Events.Lifetime);
+            "Поменять плательщика и получателя местами и очистить банковские реквизиты?",Events.Lifetime);
         if(!await MemoAccess.CurrentAsync(Page,Events) || !answer || Locked || S!=owner || rev!=S.Revision)return;
         var payer=(await Directory.Find(new("person",Day,Payer:true),"",to,Events.Lifetime)).SingleOrDefault();
         var recipient=(await Directory.Find(RecipientFilter,"",from,Events.Lifetime)).SingleOrDefault();
@@ -326,14 +346,8 @@
         if(payer?.Verified!=true || recipient?.Verified!=true)
         {problem="Новый плательщик или получатель не прошёл проверку.";return;}
         var next=Settlement.Party(Settlement.Party(before,true,to),false,from);
-        int? account=null;
-        if(Payment!=null)
-        {
-            var allowed=await Directory.Find(Filter(false) with {Manager=from,Other=null},"",null,Events.Lifetime);
-            if(allowed.Length==1)account=allowed[0].Id;
-        }
         if(!Locked && S==owner && rev==S.Revision)
-            await Emit(WithSecond(next with {Account=account},null));
+            await Emit(WithSecond(next with {Account=null},null));
     }
     private static Memo WithSecond(Memo x,int? id)=>x switch
     {
@@ -370,12 +384,7 @@
             if(Locked || S!=owner || rev!=S.Revision)return;
             if(value?.Verified!=true){problem="Исходный участник недоступен на дату платежа.";return;}
             if(payer)await Emit(c with {Payer=original,PayerFor=original});
-            else
-            {
-                var rows=Payment==null?[]:await Directory.Find(Filter(false) with {Manager=original,Other=null},"",null,Events.Lifetime);
-                if(Locked || S!=owner || rev!=S.Revision)return;
-                await Emit(WithSecond(c with {Recipient=original,RecipientFor=original,Account=rows.Length==1?rows[0].Id:null},null));
-            }
+            else await Emit(WithSecond(c with {Recipient=original,RecipientFor=original,Account=null},null));
         }
         catch(Exception){if(!Locked && S==owner && rev==S.Revision)problem="Не удалось проверить исходного участника. Ввод сохранён.";}
     }
@@ -394,7 +403,8 @@
         int? account=null;
         int? keep=null;
         var chosen=bank?.Id;
-        if(x!=null && Payment!=null)
+        // Единственный счёт допустим при первом заполнении. При замене получателя новый счёт выбирает сотрудник.
+        if(!hadRecipient && Body.Recipient==null && x!=null && Payment!=null)
         {
             var filter=Filter(false) with {Manager=x.Id};
             var rows=await Directory.Find(filter,"",null,Events.Lifetime);

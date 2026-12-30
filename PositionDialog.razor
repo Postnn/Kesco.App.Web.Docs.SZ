@@ -1,7 +1,7 @@
 <MudDialog DefaultFocus="DefaultFocus.FirstChild">
     <DialogContent>
         <ClayErrorBar/>
-        <Lookup @ref="picker" PendingChanged="@(x=>pending=x)" Filter="Filter" Label="@(Vat?"Ставка НДС":"Статья бюджета")" Value="item" Pick="Select"/>
+        <Lookup @ref="picker" IsCurrent="IsCurrent" PendingChanged="@(x=>pending=x)" Filter="Filter" Label="@(Vat?"Ставка НДС":"Статья бюджета")" Value="item" Pick="Select"/>
         <ClayNumber Options='new(){ Label="Сумма",Precision=2,Required=true,ReadOnly=!Vat && DefaultAmount!=null }'
             Value="amount" ValueChanged="@(x=>amount=x)"/>
         @if(Vat && amount>0){ <p>В том числе НДС · @SzRules.Included(amount.Value,fraction)?.ToString("N2")</p> }
@@ -14,6 +14,8 @@
     [CascadingParameter] private IMudDialogInstance Dialog {get;set;}=null!;
     /// <summary>Условия выбора от родителя.</summary>
     [Parameter] public SzFilter Filter {get;set;}=null!;
+    /// <summary>Проверка родителя, пока выбор идёт в отдельном окне.</summary>
+    [Parameter,EditorRequired] public Func<Task<bool>> IsCurrent {get;set;}=null!;
     /// <summary>Снимок при открытии.</summary>
     [Parameter] public Allocation? Initial {get;set;}
     /// <summary>Сумма первой строки.</summary>

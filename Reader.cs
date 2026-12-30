@@ -23,6 +23,13 @@ public sealed record PrintedNames(Choice? Payer,Choice? Recipient,Choice? Accoun
 
 internal static class BankChain
 {
+    internal const string WrongRecipient="Распорядитель счёта не совпадает с получателем. Проверьте счёт в справочнике складов.";
+    internal const string WrongBank="Распорядитель второго счёта не совпадает с банком получателя. Проверьте счёт в справочнике складов.";
+
+    internal static async Task<bool> ChangedAsync(ISzDirectory directory,DateOnly day,int? account,
+        int? expected,CancellationToken ct)=>account>0 && expected>0 &&
+        (await directory.Find(new("account-owner",day,expected),"",account,ct)).Any(x=>x.Id==account);
+
     // Номер или название просроченного счёта не возвращаются. Из доступной связи нужен только хранитель.
     internal static async Task<int?> KeeperAsync(ISzDirectory directory,Memo body,DateOnly day,int currency,
         Choice? primary,CancellationToken ct)
@@ -36,7 +43,6 @@ internal static class BankChain
     }
 }
 
-internal sealed record TaxSettings(SinglePayment? Single);
 internal sealed record Seed(int Type,int Actor,int Payer,int? Recipient,Choice? Account);
 internal sealed class Launch
 {
@@ -151,6 +157,7 @@ internal sealed class MemoPage<T>(DocumentSession<T> session,IDocumentActor acto
         "69" or "538" or "173"=>"Валюта суммы",
         "178" or "PaymentCurrency"=>"Валюта платежа",
         "72" or "547" or "179" or "563" or "570"=>"Purpose",
+        "1823" or "1824" or "1825"=>"Request",
         "561"=>"Kbk",
         "571"=>"Period",
         "1519" or "1520" or "Status"=>"Статус плательщика",

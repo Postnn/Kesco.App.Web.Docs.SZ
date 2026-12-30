@@ -1,5 +1,5 @@
 @inject Generations Profile
-@inject IConfiguration Configuration
+@inject TaxSettings Taxes
 <ClayDocumentPrint View="View" ClientZone="Zone" Messages="Messages">
     <ChildContent>
         @if(Approval)
@@ -71,7 +71,7 @@
                 @foreach(var row in SzRules.Lines(fund,profile:Profile))
                 {
                     <p>@row.Caption · @row.Registration · @row.Amount
-                    @if(row.Amount!=null && row.Part>=0){<span> @Configuration[$"SZ:KBK{row.Part+1}"]</span>}</p>
+                    @if(row.Amount!=null && row.Part>=0){<span> @(Taxes.Code(row.Part)??"КБК не задан")</span>}</p>
                 }
             }
             <p class="preserve">@Body.Purpose</p>

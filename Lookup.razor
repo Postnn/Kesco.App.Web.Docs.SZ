@@ -59,7 +59,10 @@
     [Parameter] public EventCallback<bool> PendingChanged {get;set;}
     private bool initialized;
     private bool typed;
-    internal bool Pending=>typed || resolving>0 || applying;
+    /// <summary>Диалог строки проверяет документ родителя до принятия ответа из внешнего окна.</summary>
+    [Parameter] public Func<Task<bool>>? IsCurrent {get;set;}
+    private bool searching;
+    internal bool Pending=>typed || resolving>0 || applying || searching;
     private async Task Track(ChangeEventArgs args)
     {
         if(Locked || life.IsCancellationRequested)return;
@@ -168,7 +171,7 @@
 
     private async Task<ClaySelectExternalResult<Choice,int?>?> Advanced(ClaySelectAdvancedSearchContext context)
     {
-        if(Locked || DirectoryLinks.Search(Config,Filter,FieldKey??Label,context.SearchText) is not {} url)return null;
+        if(Locked || searching || DirectoryLinks.Search(Config,Filter,FieldKey??Label,context.SearchText,Value) is not {} url)return null;
         var origin=source;
         var version=Revision;
         var initial=Value;
@@ -176,17 +179,22 @@
         using var lifetime=CancellationTokenSource.CreateLinkedTokenSource(life.Token,Events?.Lifetime??default);
         bool Current()=>!lifetime.IsCancellationRequested && !Locked && source==origin && version==Revision &&
             Value==initial && ticket==turn;
+        async Task<bool> OwnerCurrent()=>IsCurrent!=null?await IsCurrent():
+            Document==null || Events==null || await MemoAccess.CurrentAsync(Document,Events);
+        searching=true;
         try
         {
+            if(PendingChanged.HasDelegate)await PendingChanged.InvokeAsync(true);
+            if(!Current())return null;
             await Search.OpenItemAsync<Choice,int?>(url,(id,_)=>new Choice {Id=id},async (result,ct)=>
             {
                 if(!Current() || ct.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
-                if(Document!=null && Events!=null && !await MemoAccess.CurrentAsync(Document,Events))return ClaySelectReturnDecision.Stale;
+                if(!await OwnerCurrent())return ClaySelectReturnDecision.Stale;
                 var choice=await origin.GetByIdAsync(result.Item?.Id,ct);
                 if(!Current() || ct.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
-                if(Document!=null && Events!=null && !await MemoAccess.CurrentAsync(Document,Events))return ClaySelectReturnDecision.Stale;
+                if(!await OwnerCurrent())return ClaySelectReturnDecision.Stale;
                 if(!Current() || ct.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
-                if(choice==null)
+                if(choice==null || choice.Id!=result.Item?.Id)
                 {
                     problem="Выбранная запись не соответствует условиям формы.";
                     await InvokeAsync(StateHasChanged);
@@ -198,8 +206,8 @@
                 {
                     var decision=await context.ApplyAsync(ClaySelectExternalResult<Choice,int?>.FromItem(choice),ct);
                     if(decision!=ClaySelectReturnDecision.Accepted)return decision;
-                    if(Document!=null && Events!=null && !await MemoAccess.CurrentAsync(Document,Events))return ClaySelectReturnDecision.Stale;
-                    if(ct.IsCancellationRequested || lifetime.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
+                    if(!await OwnerCurrent() || ct.IsCancellationRequested || lifetime.IsCancellationRequested)
+                        return ClaySelectReturnDecision.Indeterminate;
                     return applied==choice.Id && Value==choice.Id ? decision : ClaySelectReturnDecision.Indeterminate;
                 }
                 finally
@@ -212,6 +220,11 @@
         }
         catch(OperationCanceledException) when(lifetime.IsCancellationRequested){}
         catch(Exception){if(Current())problem="Не удалось открыть справочник или принять ответ.";}
+        finally
+        {
+            searching=false;
+            if(!life.IsCancellationRequested && PendingChanged.HasDelegate)await PendingChanged.InvokeAsync(Pending);
+        }
         return null;
     }
 

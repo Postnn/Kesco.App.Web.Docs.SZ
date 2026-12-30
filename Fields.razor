@@ -6,7 +6,6 @@
 @inject ISnackbar Notices
 @inject ISzDirectory Directory
 @inject IDocumentStore<T> Store
-@inject IConfiguration Config
 @{
     var m=Model;
     var commercial=m as Commercial;
@@ -26,6 +25,10 @@
         @if(english){<span class="sz-en">Payment date</span>}
     </div>
 
+    @if(m is Fiscal && Taxes.Warning!=null)
+    {
+        <ClayAlert Severity="Severity.Warning" Message="@Taxes.Warning"/>
+    }
     @if(payment!=null && ArchivedSingle && Taxes.Single?.Matches(payment)!=true)
     {
         <div class="sz-row sz-under" role="status">Используются сохранённые реквизиты платежа. Современная настройка ЕНП их не заменяет.</div>
@@ -105,7 +108,7 @@
             @if(equivalent!=null && calculated==ConversionKey){<output>@equivalent</output>}
         </div>
     }
-    <PartyFields T="T" Page="Page" SingleTax="Stp" Changed="Set"/>
+    <PartyFields T="T" Page="Page" SingleTax="Stp" Changed="SetParty"/>
 
     @if(commercial!=null)
     {
@@ -116,23 +119,17 @@
             var contract=rule.FieldId is 63 or 175 or 549;
             var passport=rule.FieldId is 676 or 186 or 551;
             var caption=contract?"Договор":passport?"Паспорт сделки":rule.Multiple?"Документ-основание (счет, приложение к договору и т.п.)":"ГТД";
-            @if(passport && (requestAllowed || commercial.Request!=null || m is not Domestic))
+            @if(passport && (requestAllowed || commercial.Request!=null))
             {
                 <div class="sz-row sz-request" data-row="request">
-                    @if(requestAllowed && (m is Domestic || commercial.Request!=null))
+                    <div data-clay-field="Request" @oninput="TrackRequest">
+                        <ClayNumber Options='new(){Label="Заявка",LabelPlacement=ClayLabelPlacement.Left,DraftKey="Request",
+                            Precision=0,Format="0.##########",HideSpinButtons=true,ReadOnly=Locked || !requestAllowed}'
+                            Value="commercial.Request" ValueChanged="ChangeRequest"/>
+                    </div>
+                    @if(S.Raw.ContainsKey("Request"))
                     {
-                        <Lookup Label="Заявка" Filter='new("request",Day)' Revision="S.Revision" Required="false" Locked="@(Locked || m is not Domestic)"
-                            Value="commercial.Request" Pick="@(x=>Set(((Commercial)Model) with { Request=x?.Id }))"/>
-                        @if(commercial.Request is int request && Uri.TryCreate(Config["URI_error_form"],UriKind.Absolute,out var destination)
-                            && destination.Scheme is "http" or "https")
-                        {
-                            <ClayToolbarButton Options='new(){Text="Открыть заявку"}' OnClick="@(()=>ShowRequest(request,destination))"/>
-                        }
-                    }
-                    else
-                    {
-                        <ClayTextBox Options='new(){Label="Заявка",LabelPlacement=ClayLabelPlacement.Left,ReadOnly=true}'
-                            Value="@(commercial.Request!=null?"Для просмотра требуется доступ к заявке.":"")"/>
+                        <span class="sz-note" role="alert">Укажите целый положительный номер заявки.</span>
                     }
                 </div>
             }
@@ -212,7 +209,7 @@
                             <ClayNumber Options='Num("Сумма",$"Sum{row.Number}",2)' Value="row.Amount"
                                 ValueChanged="@(x=>Pair(row,x,null))"/>
                         </div>
-                        <output>@(row.Amount!=null && row.Part>=0?Config[$"SZ:KBK{row.Part+1}"]:"")</output>
+                        <output>@(row.Amount!=null && row.Part>=0?Taxes.Code(row.Part)??"КБК не задан":"")</output>
                         <div class="sz-bare" data-clay-field="@($"Reg{row.Number}")">
                             <ClayTextBox Options='Text($"Регистр. номер {row.Number}",$"Reg{row.Number}",row.Amount!=null)'
                                 Value="@row.Registration" ValueChanged='@(x=>Pair(row,null,x??""))'/>
@@ -286,7 +283,7 @@
     /// <inheritdoc/>
     protected override async Task OnInitializedAsync()
     {
-        if(Model is Commercial)requestAllowed=await Directory.MayRequest(Events.Lifetime);
+        requestAllowed=Model is Correspondent or CurrencyTransfer || Model is Domestic && await Directory.MayRequest(Events.Lifetime);
     }
 
     private readonly Dictionary<int,Choice> knownBases=[];
@@ -374,15 +371,28 @@
         catch(Exception){if(Current())problem="Не удалось проверить предыдущую записку.";}
     }
 
-    private async Task ShowRequest(int id,Uri address)
+    private async Task TrackRequest(ChangeEventArgs args)
     {
-        var before=S.Revision;
-        if((await Directory.Find(new("request",Day),"",id,Events.Lifetime)).Length!=1 ||
-            S.Revision!=before || Events.Lifetime.IsCancellationRequested || S.Revoked)return;
-        await Windows.OpenAsync(Microsoft.AspNetCore.WebUtilities.QueryHelpers.AddQueryString(address.ToString(),"id",id.ToString()),
-            "docs.sz.request",Events.Lifetime);
+        if(Locked || !requestAllowed)return;
+        var text=args.Value?.ToString()??"";
+        var valid=text=="" || int.TryParse(text,System.Globalization.NumberStyles.None,
+            System.Globalization.CultureInfo.InvariantCulture,out var id) && id>0;
+        Page.Raw("Request",valid?null:text);
+        await Events.Changed();
     }
-    [Inject] private Clayzor.Lib.Web.Controls.Services.ClayFormWindowService Windows {get;set;}=null!;
+
+    private async Task ChangeRequest(decimal? number)
+    {
+        if(Locked || !requestAllowed || Model is not Commercial body || S.Raw.ContainsKey("Request"))return;
+        if(number is decimal n && (n<=0 || n>int.MaxValue || decimal.Truncate(n)!=n))
+        {
+            Page.Raw("Request",n.ToString());
+            await Events.Changed();
+            return;
+        }
+        await Set(body with {Request=(int?)number});
+    }
+
     private static int BasisOrder(BasisRule rule)=>rule.FieldId switch
     {
         63 or 549 or 175=>0,74 or 550 or 176=>1,185=>2,_=>3
@@ -439,6 +449,24 @@
         if(Locked)return Task.CompletedTask;
         Page.Raw("Due",date.HasValue?null:"");
         return Set(Model with {Due=date.HasValue?DateOnly.FromDateTime(date.Value):null});
+    }
+
+    private static readonly string[] RecipientFields=["Получатель","RecipientInn","Банк и счёт получателя","Счёт банка и корреспондент",
+        "Bank","BankBic","BankClearing","BankSwift","Correspondent","CorrespondentBic",
+        "CorrespondentClearing","CorrespondentSwift","CorrespondentInn"];
+
+    private async Task SetParty(Memo value)
+    {
+        if(Model.Recipient==value.Recipient)
+        {
+            await Set(value);
+            return;
+        }
+        var owner=S;
+        var revision=owner.Revision;
+        if(await Events.InputRevisionAsync() is not long through || Locked || owner!=S || revision!=S.Revision)return;
+        foreach(var key in RecipientFields)owner.SetRaw(key,null);
+        await SetFields(value,through,RecipientFields);
     }
 
     private Task Set(Memo value)=>SetFields(value,null);
@@ -652,6 +680,29 @@
             if(S.Raw.Count>0){problem="Завершите ввод перед проверкой платежа.";return;}
             var day=Day;
             var input=owner.Input;
+            if(await BankChain.ChangedAsync(Directory,day,body.Account,body.Recipient,Events.Lifetime))
+            {
+                if(Current())problem=BankChain.WrongRecipient;
+                return;
+            }
+            if(!Current())return;
+            var second=body switch
+            {
+                Correspondent c=>c.CorrespondentAccount,
+                CurrencyTransfer fx=>fx.CorrespondentAccount,
+                _=>null
+            };
+            if(second>0 && (body is CurrencyTransfer transfer?transfer.PaymentCurrency:183) is int payment)
+            {
+                var bank=await BankChain.KeeperAsync(Directory,body,day,payment,null,Events.Lifetime);
+                if(!Current())return;
+                if(await BankChain.ChangedAsync(Directory,day,second,bank,Events.Lifetime))
+                {
+                    if(Current())problem=BankChain.WrongBank;
+                    return;
+                }
+                if(!Current())return;
+            }
             var calendar=await Directory.Find(new("working",day),"",null,Events.Lifetime);
             if(!Current())return;
             var notes=Settlement.Warnings(input.Header.Date,day,DateTime.Now,owner.Source.Signs.Finished,calendar.Single().Id==1).ToList();
@@ -820,10 +871,11 @@
         await SetFields(next,through,["Получатель","RecipientInn","Банк и счёт получателя","Okato","Oktmo",
             ..SzRules.Lines(prev,true,profile:Profile).Select(x=>$"Reg{x.Number}")]);
     }
-    private async Task<bool> ValidPayee(DateOnly day,int person,int account)=>
+    private async Task<bool> ValidPayee(DateOnly day,int person,int account,int? expectedBank=null)=>
         (await Directory.Find(new("person",day,Government:true),"",person,Events.Lifetime)) is [{Id:var id,Verified:true}] && id==person &&
         (await Directory.Find(new SzFilter("account",day,person,183,Kind:1){BankArea=1},"",account,Events.Lifetime))
-            is [{Id:var key,Country:188,Currency:183,Manager:var manager}] && key==account && manager==person;
+            is [{Id:var key,Country:188,Currency:183,Manager:var manager,Bank:var bank}] &&
+                key==account && manager==person && bank>0 && (expectedBank==null || expectedBank==bank);
 
     private async Task SingleTax()
     {
@@ -838,10 +890,10 @@
         applyingTax=true;
         try
         {
-            if(!await ValidPayee(day,cfg.RecipientId,cfg.RecipientRSId))throw new DocumentConflictException();
+            if(!await ValidPayee(day,cfg.RecipientId,cfg.RecipientRSId,cfg.RecipientBankId))throw new DocumentConflictException();
             if(!Current() || await Events.InputRevisionAsync() is not long through || !Current() ||
                !await Confirm("Заменить реквизиты платежа данными ЕНП?") || !Current())return;
-            if(!await ValidPayee(day,cfg.RecipientId,cfg.RecipientRSId))throw new DocumentConflictException();
+            if(!await ValidPayee(day,cfg.RecipientId,cfg.RecipientRSId,cfg.RecipientBankId))throw new DocumentConflictException();
             if(Current())await SetFields(tax with {Recipient=cfg.RecipientId,Account=cfg.RecipientRSId,Kbk=cfg.Kbk,
                 Purpose=cfg.Purpose,TaxKind=100,Okato="",Oktmo=""},through,"Получатель","RecipientInn",
                 "Банк и счёт получателя","Kbk","Purpose","Вид налога","Okato","Oktmo");
