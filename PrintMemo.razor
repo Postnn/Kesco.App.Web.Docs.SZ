@@ -10,7 +10,7 @@
             <p>Валюта платежа · @Name(Names.Payment)</p>
             <p>Плательщик · @Name(Names.Payer)</p>
             <p>Получатель · @Name(Names.Recipient)</p>
-            @foreach(var link in Links.Items.Where(x=>x.FieldId is 63 or 175 or 549 or 74 or 550 or 176))
+            @foreach(var link in Links.DeclaredBases.Where(x=>x.FieldId is 63 or 175 or 549 or 74 or 550 or 176))
             {
                 <p>@(link.FieldId is 63 or 175 or 549?"Договор":"Документ-основание") · @Names.Bases.GetValueOrDefault(link.BasisId,"Сведения недоступны")</p>
             }
@@ -39,7 +39,7 @@
             {
                 @if(c.PayerFor!=null && c.PayerFor!=c.Payer){<p>Платит за · @Name(Names.PayerFor)</p>}
                 @if(c.RecipientFor!=null && c.RecipientFor!=c.Recipient){<p>Получает за · @Name(Names.RecipientFor)</p>}
-                @foreach(var link in Links.Items.Where(x=>x.FieldId!=null))
+                @foreach(var link in Links.DeclaredBases)
                 {
                     var label=link.FieldId switch {63 or 175 or 549=>"Договор",676 or 186 or 551=>"Паспорт сделки",185=>"ГТД",_=>"Основание"};
                     <p>@label · @Names.Bases.GetValueOrDefault(link.BasisId,"Сведения недоступны")</p>

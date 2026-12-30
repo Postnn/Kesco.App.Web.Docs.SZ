@@ -349,7 +349,7 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
         if(entry.Id==0 && memo is Commercial commercial)
         {
             memo=(T)(Memo)(commercial with { PayerFor=commercial.PayerFor??commercial.Payer,RecipientFor=commercial.RecipientFor??commercial.Recipient });
-            if(data.Links.Items.Any(x=>x.FieldId is 63 or 175 or 549))
+            if(data.Links.DeclaredBases.Any(x=>x.FieldId is 63 or 175 or 549))
             {
                 data=await Agreements.CompleteAsync(data with {Body=memo},definition,directory,null,_=>Task.FromResult(false),ct);
                 memo=data.Body;
@@ -381,14 +381,14 @@ internal sealed class Reader<T>(DocumentDefinition<T> definition,IDocumentStore<
         var second=body switch {Correspondent c=>c.CorrespondentAccount,CurrencyTransfer x=>x.CorrespondentAccount,_=>null};
         var captions=new Dictionary<int,string>();
         var basis=new List<Choice>();
-        foreach(var link in model.Links.Items.Where(x=>x.FieldId!=null && definition.Bases.Any(rule=>rule.FieldId==x.FieldId)))
+        foreach(var link in model.Links.DeclaredBases)
         {
             var item=await Find(new("basis",day,link.FieldId,Other:definition.Map.Type),link.BasisId);
             if(item==null || item.Kind!=link.BasisType)continue;
             captions[item.Id]=item.Title;
             basis.Add(item);
         }
-        var contract=model.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
+        var contract=model.Links.DeclaredBases.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
         var rateDate=Settlement.VatDate(model.Header.Date,day,basis);
         var labels=new Dictionary<(string,int),string>();
         var converted=new Dictionary<Guid,(decimal,decimal?)>();

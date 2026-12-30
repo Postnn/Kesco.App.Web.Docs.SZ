@@ -97,7 +97,7 @@
     private bool BudgetEnabled=>budgetRoot>0;
     private bool HasRaw=>Rows.Rows.Any(x=>S.Raw.ContainsKey(Rows.CellKey(x.LocalId,"Amount")));
     private int? ScalarVat=>Vat?S.Input.Body switch {Domestic d=>d.Vat,Correspondent c=>c.Vat,_=>null}:null;
-    private DocumentLink? Contract=>S.Input.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
+    private DocumentLink? Contract=>S.Input.Links.DeclaredBases.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
     private SzFilter InlineFilter=>Vat?new("vat",vatDate,S.Input.Body.Payer,Other:S.Input.Body.Recipient):
         new("budget",S.Input.Body.Due??S.Input.Header.Date,BudgetEnabled?Contract?.BasisId:null){BudgetRoot=budgetRoot};
     private readonly Dictionary<int,string> names=[];
@@ -225,7 +225,7 @@
         var owner=S;
         long revision=S.Revision;
         var body=S.Input.Body;
-        var contract=S.Input.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
+        var contract=S.Input.Links.DeclaredBases.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
         if(body.Payer==null || body.Amount is not >0){message="Сначала выберите плательщика и укажите сумму.";return;}
         if(!Vat && (contract==null || !BudgetEnabled)){message="Для выбора статьи нужен договор с доступной статьёй бюджета.";return;}
         var date=body.Due??DateOnly.FromDateTime(DateTime.Today);

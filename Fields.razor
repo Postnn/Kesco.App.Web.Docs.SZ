@@ -146,7 +146,7 @@
                     }
                     @if(contract && selected.Length==0)
                     {
-                        <div class="sz-under"><strong>@(S.Input.Links.Items.Any(x=>x.BasisType is 2078 or 2145)?"оплата":"предоплата") не по договору</strong></div>
+                        <div class="sz-under"><strong>@(S.Input.Links.DeclaredBases.Any(x=>x.BasisType is 2078 or 2145)?"оплата":"предоплата") не по договору</strong></div>
                     }
                     @if(rule.Multiple && selected.Length>0)
                     {
@@ -306,7 +306,7 @@
         try
         {
             Choice? contract=null;
-            foreach(var item in links.Items.Where(x=>x.FieldId is 63 or 175 or 549 or 74 or 550 or 176))
+            foreach(var item in links.DeclaredBases.Where(x=>x.FieldId is 63 or 175 or 549 or 74 or 550 or 176))
             {
                 if(!Current())return;
                 var loaded=await Directory.Find(new("basis",day,item.FieldId,Other:Definition.Map.Type),"",item.BasisId,Events.Lifetime);
@@ -316,7 +316,7 @@
                 else found[item.BasisId]=doc;
             }
             // У архивной фактуры может не быть развернутых связей записки с реализациями.
-            foreach(var invoice in links.Items.Where(x=>x.BasisType==2070 && x.FieldId is 74 or 550 or 176))
+            foreach(var invoice in links.DeclaredBases.Where(x=>x.BasisType==2070 && x.FieldId is 74 or 550 or 176))
             {
                 if(!Current())return;
                 var members=await Directory.Find(new("invoice",day,invoice.BasisId),"",null,Events.Lifetime);
@@ -345,7 +345,7 @@
         if(Locked || Page.View.Busy || Model is not Commercial party)return;
         var owner=S;
         var rev=owner.Revision;
-        var link=owner.Input.Links.Items.SingleOrDefault(x=>x.FieldId is 63 or 175 or 549);
+        var link=owner.Input.Links.DeclaredBases.SingleOrDefault(x=>x.FieldId is 63 or 175 or 549);
         if(link==null)return;
         bool Current()=>owner==S && owner.Revision==rev && !Locked && !Page.View.Busy;
         try
@@ -634,14 +634,14 @@
                     (!await Confirm("Убрать только связь? В сохранённой записке сумма и строки НДС остаются для ручной сверки.") || !Current()))return;
                 if(choice?.MissingBody==true)throw new DocumentRuleException("У документа нет доступной электронной формы.");
                 if(rule.FieldId is 63 or 175 or 549 && choice==null &&
-                    data.Links.Items.SingleOrDefault(x=>x.FieldId is 676 or 186 or 551 && x.BasisType==2166) is {} prior)
+                    data.Links.DeclaredBases.SingleOrDefault(x=>x.FieldId is 676 or 186 or 551 && x.BasisType==2166) is {} prior)
                 {
                     if(!await Confirm("Снять договор вместе с паспортом сделки?") || !Current())return;
                     data=data with {Links=data.Links.Set(prior.FieldId!.Value)};
                 }
                 if(choice?.Kind==2166)
                 {
-                    var agreement=data.Links.Items.SingleOrDefault(x=>x.FieldId is 63 or 175 or 549);
+                    var agreement=data.Links.DeclaredBases.SingleOrDefault(x=>x.FieldId is 63 or 175 or 549);
                     if(agreement==null || (await Directory.Find(new("passports",Day,agreement.BasisId),"",choice.Id,Events.Lifetime)).Length!=1)
                         throw new DocumentRuleException("Паспорт не относится к выбранному договору.");
                 }
@@ -717,8 +717,8 @@
                 var to=(await Directory.Find(new("person",day,Government:body is Fiscal),"",recipient,Events.Lifetime)).Single();
                 if(!Current())return;
                 if(!from.Verified || !to.Verified)notes.Add("Плательщик или получатель не прошёл проверку.");
-                var contract=input.Links.Items.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
-                var passport=input.Links.Items.SingleOrDefault(x=>x.FieldId is 676 or 186 or 551 && x.BasisType==2166);
+                var contract=input.Links.DeclaredBases.FirstOrDefault(x=>x.FieldId is 63 or 175 or 549);
+                var passport=input.Links.DeclaredBases.SingleOrDefault(x=>x.FieldId is 676 or 186 or 551 && x.BasisType==2166);
                 if(passport!=null && (contract==null ||
                    (await Directory.Find(new("passports",day,contract.BasisId),"",passport.BasisId,Events.Lifetime)).Length!=1))
                     notes.Add("Паспорт сделки не связан с действующим договором или недоступен.");
@@ -728,7 +728,7 @@
                     .Single().Stamp is DateTime stamp) date=DateOnly.FromDateTime(stamp);
                 async Task<decimal> Rate(int code)=>code==183?1:(await Directory.Find(new("rate",date,Currency:code),"",code,Events.Lifetime)).Single().Fraction??0;
                 if(Settlement.Passport(from.Country,to.Country,to.Manager>0,amount,await Rate(currency),await Rate(184)) &&
-                   !input.Links.Items.Any(x=>x.FieldId is 676 or 186 or 551))notes.Add("Проверьте необходимость паспорта сделки.");
+                   !input.Links.DeclaredBases.Any(x=>x.FieldId is 676 or 186 or 551))notes.Add("Проверьте необходимость паспорта сделки.");
             }
             if(Current())
             {
@@ -747,7 +747,7 @@
         try
         {
             var documents=new List<Choice>();
-            foreach(var x in S.Input.Links.Items.Where(x=>x.FieldId is 63 or 549 or 175 or 74 or 550 or 176))
+            foreach(var x in S.Input.Links.DeclaredBases.Where(x=>x.FieldId is 63 or 549 or 175 or 74 or 550 or 176))
             {
                 var item=(await Directory.Find(new("basis",Day,x.FieldId,Other:Definition.Map.Type),"",x.BasisId,Events.Lifetime)).Single();
                 if(S!=owner || S.Revision!=version || Locked || Page.View.Busy)return;
