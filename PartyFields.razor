@@ -409,8 +409,14 @@
                (await Directory.Find(Filter(true,selected:true),"",Second,Events.Lifetime)).SingleOrDefault()?.Manager==chosen)
                 keep=Second;
         }
-        if(version==epoch && revision==S.Revision && !PayeeLocked)
+        if(await CurrentPayeeAsync(version,revision))
             await Emit(WithSecond(model with {Account=account},keep));
+    }
+
+    private async Task<bool> CurrentPayeeAsync(long version,long revision)
+    {
+        bool Current()=>version==epoch && revision==S.Revision && !PayeeLocked;
+        return Current() && await MemoAccess.CurrentAsync(Page,Events) && Current();
     }
 
     private async Task SelectAccount(bool second,Choice? x)
@@ -424,7 +430,7 @@
             if(x!=null && bank==null)
             {
                 var match=(await Directory.Find(Filter(false,true),"",x.Manager,Events.Lifetime)).SingleOrDefault();
-                if(match==null || version!=epoch || revision!=S.Revision || PayeeLocked)return;
+                if(match==null || !await CurrentPayeeAsync(version,revision))return;
                 bank=match;
             }
             correspondent=null;
@@ -435,7 +441,7 @@
             if(x!=null && model.Recipient==null)
             {
                 var owner=(await Directory.Find(RecipientFilter,"",x.Manager,Events.Lifetime)).SingleOrDefault();
-                if(owner==null || version!=epoch || revision!=S.Revision || PayeeLocked)return;
+                if(owner?.Verified!=true || !await CurrentPayeeAsync(version,revision))return;
                 model=model is Commercial c?Settlement.Party(c,false,owner.Id):model with {Recipient=owner.Id};
             }
             if(bank?.Id!=x?.Bank){correspondent=null;model=WithSecond(model,null);}
@@ -456,7 +462,7 @@
         if(x!=null && filter.Manager!=null)
         {
             var accounts=await Directory.Find(filter,"",null,Events.Lifetime);
-            if(version!=epoch || revision!=S.Revision || PayeeLocked)return;
+            if(!await CurrentPayeeAsync(version,revision))return;
             if(accounts.Length==1)account=accounts[0].Id;
         }
         if(second)

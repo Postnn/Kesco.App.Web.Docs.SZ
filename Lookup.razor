@@ -81,12 +81,17 @@
     [CascadingParameter] private ClayDocumentEvents? Events {get;set;}
     private string? problem,description;
     private int? described;
+    private long descriptionVersion;
     private readonly CancellationTokenSource life=new();
     /// <inheritdoc/>
-    protected override async Task OnParametersSetAsync()
+    protected override Task OnParametersSetAsync()=>Synchronize();
+
+    private async Task Synchronize()
     {
         if(!initialized){initial=Value;initialized=true;}
-        if(source==null || !source.Matches(Filter))
+        // Принятый счёт сам задаёт распорядителя и банк. Пока ClaySelect сверяет результат,
+        // оставляем ему тот же источник. Новый фильтр подключаем сразу после решения.
+        if(source==null || !source.Matches(Filter) && !(verified!=null && verified.Id==Value))
         {
             source=new(Directory,Filter);
             ticket++;
@@ -114,16 +119,16 @@
         if(!Latin || described==Value)return;
         var key=described=Value;
         var current=source;
-        var epoch=++ticket;
+        var epoch=++descriptionVersion;
         description=null;
         if(key==null)return;
         try
         {
             var item=await current.GetByIdAsync(key,life.Token);
-            if(epoch==ticket && current==source && key==Value && item!=null)
+            if(epoch==descriptionVersion && current==source && key==Value && item!=null)
                 description=string.IsNullOrWhiteSpace(item.Latin)?"Нет наименования на латинице.":$"{item.Latin} · {item.Address}";
         }
-        catch(Exception){if(epoch==ticket)description="Карточка недоступна.";}
+        catch(Exception){if(!life.IsCancellationRequested && epoch==descriptionVersion && current==source && key==Value)description="Карточка недоступна.";}
 
     }
 
@@ -179,6 +184,8 @@
                 if(Document!=null && Events!=null && !await MemoAccess.CurrentAsync(Document,Events))return ClaySelectReturnDecision.Stale;
                 var choice=await origin.GetByIdAsync(result.Item?.Id,ct);
                 if(!Current() || ct.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
+                if(Document!=null && Events!=null && !await MemoAccess.CurrentAsync(Document,Events))return ClaySelectReturnDecision.Stale;
+                if(!Current() || ct.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
                 if(choice==null)
                 {
                     problem="Выбранная запись не соответствует условиям формы.";
@@ -191,9 +198,16 @@
                 {
                     var decision=await context.ApplyAsync(ClaySelectExternalResult<Choice,int?>.FromItem(choice),ct);
                     if(decision!=ClaySelectReturnDecision.Accepted)return decision;
+                    if(Document!=null && Events!=null && !await MemoAccess.CurrentAsync(Document,Events))return ClaySelectReturnDecision.Stale;
+                    if(ct.IsCancellationRequested || lifetime.IsCancellationRequested)return ClaySelectReturnDecision.Stale;
                     return applied==choice.Id && Value==choice.Id ? decision : ClaySelectReturnDecision.Indeterminate;
                 }
-                finally{verified=null;}
+                finally
+                {
+                    verified=null;
+                    if(!lifetime.IsCancellationRequested && !source.Matches(Filter))
+                        await InvokeAsync(async ()=>{await Synchronize();StateHasChanged();});
+                }
             },lifetime.Token);
         }
         catch(OperationCanceledException) when(lifetime.IsCancellationRequested){}
@@ -310,5 +324,5 @@
         }
     }
     /// <inheritdoc/>
-    public void Dispose(){ticket++;life.Cancel();life.Dispose();}
+    public void Dispose(){ticket++;descriptionVersion++;life.Cancel();life.Dispose();}
 }

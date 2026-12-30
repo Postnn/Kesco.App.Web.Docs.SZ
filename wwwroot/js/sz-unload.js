@@ -9,7 +9,8 @@
         const resume = () => owner.abort()
         const stopHover = event => {
             const target = event.target
-            if (event.relatedTarget != null || !(target instanceof Element) ||
+            // Firefox может передать соседний элемент в relatedTarget при уходе с чистой страницы.
+            if (!(target instanceof Element) ||
                 !target.matches(".mud-tooltip-root") ||
                 !target.closest(".sz-editor,.sz-master,.clay-page-bar") ||
                 target.closest(".clay-tree,[role=tree]")) return
