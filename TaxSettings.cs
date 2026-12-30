@@ -16,14 +16,14 @@ internal sealed class TaxSettings
     internal TaxSettings(IConfiguration config)
     {
         Periods=Generations.Legacy;
-        var path=config["SZ:TaxConfigFile"];
+        var path=config["SZ:TaxConfigFile"]??"";
         var fromFile=!string.IsNullOrWhiteSpace(path);
         Dictionary<string,string?>? values=null;
         if(fromFile)
         {
             try
             {
-                if(!Path.IsPathFullyQualified(path!))throw new InvalidDataException();
+                if(!Path.IsPathFullyQualified(path))throw new InvalidDataException();
                 using var input=File.OpenRead(path);
                 using var xml=XmlReader.Create(input,new XmlReaderSettings
                 {
