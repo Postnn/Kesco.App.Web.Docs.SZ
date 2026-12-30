@@ -2,6 +2,7 @@
 @implements IDisposable
 @inject NavigationManager Nav
 @inject Reader<T> Loader
+@inject IConfiguration Configuration
 
 @if (error!=null)
 {
@@ -52,6 +53,7 @@ else if (ready)
         options=new()
         {
             FormKey="docs.sz."+Form,Title=Caption,HeaderLabelPlacement=ClayLabelPlacement.Left,
+            ShowDelete=Configuration.GetValue<bool>("SZ:VerifiedArchive"),
             PrintTemplates=Form is "sz1" or "sz2" or "sz3"
                 ? [new("Для подписи утверждающего",$"V/{Form}p1.aspx")] : []
         };

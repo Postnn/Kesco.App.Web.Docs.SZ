@@ -871,11 +871,12 @@
         await SetFields(next,through,["Получатель","RecipientInn","Банк и счёт получателя","Okato","Oktmo",
             ..SzRules.Lines(prev,true,profile:Profile).Select(x=>$"Reg{x.Number}")]);
     }
-    private async Task<bool> ValidPayee(DateOnly day,int person,int account,int? expectedBank=null)=>
-        (await Directory.Find(new("person",day,Government:true),"",person,Events.Lifetime)) is [{Id:var id,Verified:true}] && id==person &&
+    private async Task<bool> ValidPayee(DateOnly day,int person,int account,SinglePayment? preset=null)=>
+        (preset==null || preset.RecipientId==person && preset.RecipientRSId==account) &&
+        (await Directory.Find(new("person",day,Government:preset==null),"",person,Events.Lifetime)) is [{Id:var id,Verified:true}] && id==person &&
         (await Directory.Find(new SzFilter("account",day,person,183,Kind:1){BankArea=1},"",account,Events.Lifetime))
             is [{Id:var key,Country:188,Currency:183,Manager:var manager,Bank:var bank}] &&
-                key==account && manager==person && bank>0 && (expectedBank==null || expectedBank==bank);
+                key==account && manager==person && bank>0 && (preset?.RecipientBankId==null || preset.RecipientBankId==bank);
 
     private async Task SingleTax()
     {
@@ -890,10 +891,10 @@
         applyingTax=true;
         try
         {
-            if(!await ValidPayee(day,cfg.RecipientId,cfg.RecipientRSId,cfg.RecipientBankId))throw new DocumentConflictException();
+            if(!await ValidPayee(day,cfg.RecipientId,cfg.RecipientRSId,cfg))throw new DocumentConflictException();
             if(!Current() || await Events.InputRevisionAsync() is not long through || !Current() ||
                !await Confirm("Заменить реквизиты платежа данными ЕНП?") || !Current())return;
-            if(!await ValidPayee(day,cfg.RecipientId,cfg.RecipientRSId,cfg.RecipientBankId))throw new DocumentConflictException();
+            if(!await ValidPayee(day,cfg.RecipientId,cfg.RecipientRSId,cfg))throw new DocumentConflictException();
             if(Current())await SetFields(tax with {Recipient=cfg.RecipientId,Account=cfg.RecipientRSId,Kbk=cfg.Kbk,
                 Purpose=cfg.Purpose,TaxKind=100,Okato="",Oktmo=""},through,"Получатель","RecipientInn",
                 "Банк и счёт получателя","Kbk","Purpose","Вид налога","Okato","Oktmo");

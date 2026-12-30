@@ -74,7 +74,8 @@ Register<Contributions>(2329);
 void Register<T>(int code) where T:Memo
 {
     di.AddScoped(s=>s.GetRequiredService<DocumentRegistry>().Get<T>(code));
-    di.AddScoped<IDocumentStore<T>>(s=>SzStore.Create(s.GetRequiredService<DocumentSources>(),s.GetRequiredService<DocumentDefinition<T>>()));
+    di.AddScoped<IDocumentStore<T>>(s=>SzStore.Create(s.GetRequiredService<DocumentSources>(),
+        s.GetRequiredService<DocumentDefinition<T>>(),config.GetValue<bool>("SZ:VerifiedArchive")));
     di.AddScoped<Reader<T>>();
 }
 

@@ -101,7 +101,8 @@
     private DateOnly Day=>Body.Due??S.Input.Header.Date;
     private int? Payment=>Body is CurrencyTransfer fx?fx.PaymentCurrency:183;
     private int? Second=>Body switch { Correspondent x=>x.CorrespondentAccount,CurrencyTransfer x=>x.CorrespondentAccount,_=>null };
-    private SzFilter RecipientFilter=>new("person",Day,Government:Body is Fiscal);
+    // В ЕНП доступен только подтверждённый ключ из конфигурации или сохранённой ЭФ.
+    private SzFilter RecipientFilter=>new("person",Day,Government:Body is Fiscal && !SingleTax);
     private Choice? recipient,bank,correspondent,primary,secondary;
     private int? checkedKeeper;
     // Отсутствие первого выбора разрешает начать со второго. Непроверенный сохранённый ключ не снимает фильтр.
